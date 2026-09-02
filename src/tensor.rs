@@ -104,3 +104,67 @@ impl<'a> TensorView<'a> {
         self.row(lead)?.get(*last).copied()
     }
 }
+
+/// An owned buffer with dims. Activations and the KV cache live in these; the
+/// weights stay in the mapping and are read as views.
+#[derive(Debug, Clone)]
+pub struct Tensor {
+    data: Vec<f32>,
+    dims: Vec<usize>,
+}
+
+impl Tensor {
+    pub fn new(data: Vec<f32>, dims: Vec<usize>) -> Result<Self> {
+        if numel(&dims) != data.len() {
+            let len = data.len();
+            return Err(ShapeError { dims, len });
+        }
+        Ok(Self { data, dims })
+    }
+
+    pub fn zeros(dims: Vec<usize>) -> Self {
+        Self {
+            data: vec![0.0; numel(&dims)],
+            dims,
+        }
+    }
+
+    pub fn dims(&self) -> &[usize] {
+        &self.dims
+    }
+
+    pub fn view(&self) -> TensorView<'_> {
+        TensorView {
+            data: &self.data,
+            dims: &self.dims,
+        }
+    }
+
+    pub fn as_slice(&self) -> &[f32] {
+        &self.data
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [f32] {
+        &mut self.data
+    }
+
+    pub fn row(&self, index: &[usize]) -> Option<&[f32]> {
+        self.view().row(index)
+    }
+
+    pub fn row_mut(&mut self, index: &[usize]) -> Option<&mut [f32]> {
+        let (start, width) = row_span(&self.dims, index)?;
+        self.data.get_mut(start..start + width)
+    }
+
+    /// New dims over the same buffer. Element order never moves, so [4, 8] to
+    /// [4, 2, 4] splits each row in place rather than transposing anything.
+    pub fn reshape(&mut self, dims: Vec<usize>) -> Result<()> {
+        if numel(&dims) != self.data.len() {
+            let len = self.data.len();
+            return Err(ShapeError { dims, len });
+        }
+        self.dims = dims;
+        Ok(())
+    }
+}
