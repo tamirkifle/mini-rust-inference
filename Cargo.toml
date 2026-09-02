@@ -1,0 +1,16 @@
+[package]
+name = "inferrs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "Llama inference on CPU, reading llama.cpp GGUF files"
+
+[dependencies]
+memmap2 = "0.9"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

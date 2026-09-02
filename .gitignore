@@ -1,0 +1,6 @@
+/target/
+models
+*.gguf
+
+.DS_Store
+*.swp
