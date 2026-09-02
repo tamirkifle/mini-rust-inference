@@ -136,4 +136,75 @@ mod tests {
             }
         }
     }
+
+    /// The mapping is `head / group`, not `head % n_kv_heads`. Both give every
+    /// KV head the same number of readers, so only the values separate them.
+    #[test]
+    fn the_wrong_head_mapping_would_be_visible_here() {
+        let h = heads(32, 4);
+        let (q, k) = (noise(h.dim(), 11), noise(5 * h.kv_dim(), 29));
+        let v = noise(5 * h.kv_dim(), 47);
+        let mut got = vec![0.0; h.dim()];
+        attend(&mut got, &q, &k, &v, h, 4);
+
+        let mut interleaved = q.clone();
+        for head in 0..h.n_heads {
+            let src = (head % h.n_kv_heads) * h.group() + head / h.n_kv_heads;
+            let hd = h.head_dim;
+            interleaved[head * hd..][..hd].copy_from_slice(&q[src * hd..][..hd]);
+        }
+        let mut other = vec![0.0; h.dim()];
+        attend(&mut other, &interleaved, &k, &v, h, 4);
+        assert_ne!(
+            got, other,
+            "permuting query heads across groups changed nothing"
+        );
+    }
+
+    #[test]
+    fn masked_positions_are_never_read() {
+        let h = heads(4, 2);
+        let (q, mut k) = (noise(3 * h.dim(), 3), noise(6 * h.kv_dim(), 5));
+        let mut v = noise(6 * h.kv_dim(), 9);
+        let mut base = vec![0.0; q.len()];
+        attend(&mut base, &q, &k, &v, h, 0);
+
+        // Rows 3..6 sit strictly after every query position, so rewriting them
+        // must not move a single output bit.
+        for row in 3..6 {
+            for i in row * h.kv_dim()..(row + 1) * h.kv_dim() {
+                k[i] = 100.0;
+                v[i] = -100.0;
+            }
+        }
+        let mut after = vec![0.0; q.len()];
+        attend(&mut after, &q, &k, &v, h, 0);
+        assert_eq!(base, after);
+    }
+
+    #[test]
+    fn attention_over_one_position_is_the_identity_on_values() {
+        let h = heads(32, 4);
+        let (q, k) = (noise(h.dim(), 21), noise(h.kv_dim(), 23));
+        let v = noise(h.kv_dim(), 25);
+        let mut got = vec![0.0; h.dim()];
+        attend(&mut got, &q, &k, &v, h, 0);
+        for head in 0..h.n_heads {
+            let hd = h.head_dim;
+            let kv = head / h.group();
+            assert_eq!(&got[head * hd..][..hd], &v[kv * hd..][..hd], "head {head}");
+        }
+    }
+
+    #[test]
+    fn a_decode_step_reproduces_the_last_row_of_the_prefill() {
+        let h = heads(12, 12);
+        let (q, k) = (noise(6 * h.dim(), 31), noise(6 * h.kv_dim(), 33));
+        let v = noise(6 * h.kv_dim(), 35);
+        let mut full = vec![0.0; q.len()];
+        attend(&mut full, &q, &k, &v, h, 0);
+        let mut step = vec![0.0; h.dim()];
+        attend(&mut step, &q[5 * h.dim()..], &k, &v, h, 5);
+        assert_eq!(&full[5 * h.dim()..], &step[..]);
+    }
 }
