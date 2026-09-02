@@ -14,7 +14,7 @@ use inferrs::tokenizer::Tokenizer;
 
 /// Default KV-cache capacity. `Model::new` clamps whatever it is given down to
 /// the file's own context length, so an oversized `--max-seq-len` is not an
-/// error here the way it was in the old CLI.
+/// error.
 const MAX_SEQ: usize = 2048;
 
 const USAGE: &str = "\
@@ -192,8 +192,8 @@ fn generate(args: &[String]) -> Result<(), String> {
     let mut dump = String::new();
     let (ids, mut stats) = session.generate(prompt, steps, &mut |next, logits| {
         // One line per step: the token this distribution produced, then the
-        // distribution, in the exponent style the old engine wrote so that
-        // dumps from the two are comparable.
+        // whole distribution. `tests/logits.rs` pins the field count and this
+        // exponent format; diffing two dumps needs both to stay put.
         if dump_to.is_some() {
             let _ = write!(dump, "{next}");
             for v in logits {
