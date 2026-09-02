@@ -145,4 +145,78 @@ mod tests {
             }
         }
     }
+
+    /// Prefill writes many positions at once and decode writes one. The two
+    /// paths share `append`, so the only thing that separates them is `pos`.
+    #[test]
+    fn a_prefill_plus_decode_steps_equal_one_long_prefill() {
+        let h = heads(12, 12);
+        let (dim, kv) = (h.dim(), h.kv_dim());
+        let (prompt, total) = (5, 16);
+        let q = noise(total * dim, 71);
+        let k = noise(total * kv, 73);
+        let v = noise(total * kv, 79);
+
+        let mut one_shot = vec![0.0f32; total * dim];
+        attend(&mut one_shot, &q, &k, &v, h, 0);
+
+        let mut cache = KvCache::new(1, total, h);
+        let mut got = vec![f32::NAN; total * dim];
+        cache.attend(
+            0,
+            0,
+            &mut got[..prompt * dim],
+            &q[..prompt * dim],
+            &k[..prompt * kv],
+            &v[..prompt * kv],
+        );
+        for t in prompt..total {
+            let (qs, ks) = (&q[t * dim..][..dim], &k[t * kv..][..kv]);
+            let mut row = vec![f32::NAN; dim];
+            cache.attend(0, t, &mut row, qs, ks, &v[t * kv..][..kv]);
+            got[t * dim..][..dim].copy_from_slice(&row);
+        }
+        assert_eq!(got, one_shot);
+    }
+
+    #[test]
+    fn layers_do_not_write_over_each_other() {
+        let h = heads(4, 2);
+        let kv = h.kv_dim();
+        let mut cache = KvCache::new(3, 4, h);
+        for layer in 0..3 {
+            let rows = vec![layer as f32 + 1.0; 2 * kv];
+            cache.append(layer, 0, &rows, &rows);
+        }
+        let tail = vec![9.0; kv];
+        let (k, v) = cache.append(0, 2, &tail, &tail);
+        assert!(
+            k[..2 * kv].iter().all(|&x| x == 1.0),
+            "layer 0 row clobbered"
+        );
+        assert_eq!(&k[2 * kv..], tail.as_slice());
+        assert_eq!(k, v);
+    }
+
+    /// Filling the cache to `max_seq` must not move it. A `push`-based cache
+    /// passes every other test here and fails this one.
+    #[test]
+    fn filling_the_cache_never_moves_it() {
+        let h = heads(4, 2);
+        let kv = h.kv_dim();
+        let mut cache = KvCache::new(2, 32, h);
+        let row = vec![0.5; kv];
+        let first = cache.append(1, 0, &row, &row).0.as_ptr();
+        for t in 1..32 {
+            assert_eq!(cache.append(1, t, &row, &row).0.as_ptr(), first);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "past the 8-token cache")]
+    fn writing_past_max_seq_panics() {
+        let h = heads(4, 2);
+        let row = vec![0.0; h.kv_dim()];
+        KvCache::new(1, 8, h).append(0, 8, &row, &row);
+    }
 }
