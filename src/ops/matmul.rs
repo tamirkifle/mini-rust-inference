@@ -17,9 +17,9 @@ pub fn matmul(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize)
     if k == 0 || c.is_empty() {
         return;
     }
-    // Bands write into disjoint slices, so there is no stitching pass, and none
-    // of the work thresholds the old repo needed: a call under 64 rows deep —
-    // every decode-shaped one — is a single chunk that never leaves this thread.
+    // Bands write into disjoint slices, so there is no stitching pass and none
+    // of the work thresholds the old repo needed. A call under 64 rows deep,
+    // which is every decode-shaped one, stays a single chunk on this thread.
     c.par_chunks_mut(TILE * n)
         .zip(a.par_chunks(TILE * k))
         .for_each(|(cb, ab)| band(ab, b, cb, k, n));
