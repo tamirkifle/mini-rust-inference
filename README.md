@@ -172,8 +172,8 @@ in it, and the link is a program I also wrote.
 term.** The 160M model loses 30.9% between context 95 and 831; TinyLlama loses 10.6%. That
 is not TinyLlama having better attention. In absolute terms the two cost nearly the same
 per token of context, 4.13 µs against 4.40 µs, because attention is f32 and linear in
-context in both. What differs is what sits underneath: TinyLlama spends 27.2 ms per token
-before any of that is counted and the 160M spends 6.8. A percentage falloff measures the
+context in both. What differs is what sits underneath: at context 95 a TinyLlama token
+takes 27.2 ms in total and a 160M token takes 6.8. A percentage falloff measures the
 denominator.
 
 **Not dequantizing is worth 3.4x memory and 1.5x decode, and the load column measures
@@ -198,7 +198,7 @@ bytes are the work.
 `INFERRS_DECODE_THREADS` at context 831, both peak at 6 of this machine's 10: the 160M runs
 125.4 tok/s at 6 against 104.0 at 10, TinyLlama 43.2 against 32.8. Using every core costs
 them 17% and 24%. The engine does not act on this, because the optimum is not a property of
-the machine — it moved when the matmul changed, and 6 of 10 is not 6 of 128. So
+the machine. It moved when the matmul changed, and 6 of 10 is not 6 of 128, so
 `DECODE_MAX_THREADS = 16` stays a cap, which keeps a 128-core box from spawning 128 decode
 threads, rather than a tuned constant.
 
@@ -249,8 +249,9 @@ contexts against the 146.8, 135.6 and 101.5 in the table above, on a laptop that
 to be quieter. That difference is the machine, and it is why the table is a median of
 three.
 
-Two things about that download. The transcripts above name `models/`, a gitignored symlink
-to my own copies, so the paths differ. And the file behind the URL is a different Q8_0
+Two things about that download. The transcripts above write `inferrs` for
+`target/release/inferrs` and name `models/`, a gitignored symlink to my own copies, so the
+paths differ. And the file behind the URL is a different Q8_0
 quantization of the same base model: same tensor shapes and same block layout, so the
 throughput table holds, but the tensor bytes are not mine, so `compare` misses on a
 different prompt. The second command also needs a llama.cpp build on your PATH;
