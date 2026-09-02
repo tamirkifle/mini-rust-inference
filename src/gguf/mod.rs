@@ -6,7 +6,7 @@ mod metadata;
 mod mmap;
 
 pub use header::{Cursor, Header};
-pub use metadata::Value;
+pub use metadata::{Metadata, Value};
 pub use mmap::Mapping;
 
 use std::fmt;
