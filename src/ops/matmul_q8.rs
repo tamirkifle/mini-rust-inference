@@ -4,9 +4,10 @@ use rayon::prelude::*;
 
 use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
 
-/// Multiply-accumulates below which the fork-join costs more than the split. In
-/// the old repo's sweep, serial everywhere cost 22% of decode on Llama-160M and
-/// 53% on TinyLlama. Not re-measured for this crate.
+/// Multiply-accumulates below which the fork-join costs more than the split.
+/// The threshold and the sweep behind it come from `mini-rust-inference`, where
+/// going serial everywhere cost 22% of decode on Llama-160M and 53% on
+/// TinyLlama. Neither figure was re-measured for this crate.
 const PAR_MIN_WORK: usize = 1 << 20;
 
 /// `c[i, j] = <a[i, ..], w[j, ..]>` for `w` the raw Q8_0 bytes of an `[n, k]`
