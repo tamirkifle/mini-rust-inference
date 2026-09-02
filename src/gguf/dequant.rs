@@ -1,0 +1,55 @@
+use super::{f16_to_f32, DType, Error, Result, TensorInfo};
+
+/// ggml's `block_q8_0` is `{ ggml_half d; int8_t qs[32]; }` — 34 bytes for 32
+/// values, blocks laid consecutively along ne[0]. Element `i` of a block is
+/// `qs[i] * d`, with `d` widened to f32 before the multiply.
+const Q8_ELEMS: usize = 32;
+const Q8_BYTES: usize = 34;
+
+/// The tensor's own bytes inside the mapping it was parsed from.
+pub fn tensor_bytes<'a>(info: &TensorInfo, map: &'a [u8]) -> Result<&'a [u8]> {
+    let start = info.offset as usize;
+    let end = start + info.byte_len() as usize;
+    map.get(start..end).ok_or_else(|| Error::TensorRange {
+        tensor: info.name.clone(),
+        file_len: map.len() as u64,
+    })
+}
+
+/// The whole tensor in ggml element order: ne[0] varies fastest, so row `r` of a
+/// weight matrix lands at `out[r * dims[0]..]`.
+pub fn dequantize(info: &TensorInfo, map: &[u8]) -> Result<Vec<f32>> {
+    let src = tensor_bytes(info, map)?;
+    let mut out = vec![0.0; info.elems() as usize];
+    dequantize_into(info.dtype, src, &mut out);
+    Ok(out)
+}
+
+/// `src` must hold exactly `out.len()` elements of `dtype`, which for Q8_0 means
+/// a whole number of blocks. Anything shorter leaves the tail of `out` untouched
+/// rather than panicking, so the debug assertion is what catches a bad slice.
+pub fn dequantize_into(dtype: DType, src: &[u8], out: &mut [f32]) {
+    debug_assert_eq!(src.len() as u64, dtype.byte_len(out.len() as u64));
+    match dtype {
+        DType::F32 => {
+            for (v, b) in out.iter_mut().zip(src.chunks_exact(4)) {
+                *v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            }
+        }
+        DType::F16 => {
+            for (v, b) in out.iter_mut().zip(src.chunks_exact(2)) {
+                *v = f16_to_f32(u16::from_le_bytes([b[0], b[1]]));
+            }
+        }
+        DType::Q8_0 => q8_0(src, out),
+    }
+}
+
+fn q8_0(src: &[u8], out: &mut [f32]) {
+    for (block, vals) in src.chunks_exact(Q8_BYTES).zip(out.chunks_mut(Q8_ELEMS)) {
+        let d = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        for (v, &q) in vals.iter_mut().zip(&block[2..]) {
+            *v = f32::from(q as i8) * d;
+        }
+    }
+}
