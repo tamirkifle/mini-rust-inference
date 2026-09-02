@@ -164,7 +164,7 @@ across two models and two prompts, with the argmax agreeing 16 times out of 16. 
 engine's own token ids were checked against llama.cpp. The chain holds, but it has a link
 in it, and the link is a program I also wrote.
 
-## What I learned
+## Reading the numbers
 
 **A bare tok/s figure means nothing here, and the falloff percentage is about the wrong
 term.** The 160M model loses 30.9% between context 95 and 831; TinyLlama loses 10.6%. That
@@ -181,6 +181,31 @@ is what the 102.6 tok/s prefill spread and the 36.2 tok/s cold prefill above are
 showing. A load time exists at all only on the f32 arm, which has to allocate and fill a
 second buffer of four times the size before it can start.
 
+**Token agreement alone is not a correctness gate.** `inferrs compare` scores 3/4 on both
+models, and both misses carry a top-2 logit gap under 0.04, which is the shape a rounding
+difference makes. A wrong rope pairing or a wrong KV index does not look like that, and it
+would not vanish on the f32 arm, where the logits match the older engine to within 1e-5.
+
+## Tuning the thread count
+
+**The default thread width is past the optimum for both models.** Forced through
+`INFERRS_DECODE_THREADS` at context 831, both peak at 6 of this machine's 10: the 160M runs
+125.4 tok/s at 6 against 104.0 at 10, TinyLlama 43.2 against 32.8. Using every core costs
+them 17% and 24%. Set the variable on the command that runs the model:
+
+```
+INFERRS_DECODE_THREADS=6 inferrs generate models/Llama-160M-Chat-v1.Q8_0.gguf \
+    --prompt 'The capital of France is' -n 60 --stats
+```
+
+The `--stats` line reports the width it decoded at, so a typo in the variable name shows up
+there. The engine does not pick the width itself, because the optimum is not a property of
+the machine. It moved when the matmul changed, and 6 of 10 is not 6 of 128, so
+`DECODE_MAX_THREADS = 16` stays a cap, which keeps a 128-core box from spawning 128 decode
+threads, rather than a tuned constant.
+
+## Notes on the kernels
+
 **The f32 kernel was waiting on an adder.** `cargo bench --bench kernels` runs a serial
 one-accumulator dot product against the two matmuls the engine ships. Medians of three
 release invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight:
@@ -191,19 +216,6 @@ keeps eight accumulators so that it can. The Q8_0 rung takes the last 2.6x by re
 quarter of the weight bytes: at the decode shape it moves 71.4 GB/s of Q8_0 blocks against
 `matmul_nt`'s 101.4 GB/s of f32 and still finishes first, because at batch 1 the weight
 bytes are the work.
-
-**The default thread width is past the optimum for both models.** Forced through
-`INFERRS_DECODE_THREADS` at context 831, both peak at 6 of this machine's 10: the 160M runs
-125.4 tok/s at 6 against 104.0 at 10, TinyLlama 43.2 against 32.8. Using every core costs
-them 17% and 24%. The engine does not act on this, because the optimum is not a property of
-the machine. It moved when the matmul changed, and 6 of 10 is not 6 of 128, so
-`DECODE_MAX_THREADS = 16` stays a cap, which keeps a 128-core box from spawning 128 decode
-threads, rather than a tuned constant.
-
-**Token agreement alone is not a correctness gate.** `inferrs compare` scores 3/4 on both
-models, and both misses carry a top-2 logit gap under 0.04, which is the shape a rounding
-difference makes. A wrong rope pairing or a wrong KV index does not look like that, and it
-would not vanish on the f32 arm, where the logits match the older engine to within 1e-5.
 
 ## What it does not do
 
