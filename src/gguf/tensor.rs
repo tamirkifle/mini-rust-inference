@@ -67,6 +67,7 @@ impl TensorInfo {
 }
 
 /// The tensor table plus the boundary its offsets are measured from.
+#[derive(Debug)]
 pub struct TensorTable {
     tensors: Vec<TensorInfo>,
     data_start: u64,
@@ -147,5 +148,116 @@ impl TensorTable {
 
     pub fn iter(&self) -> impl Iterator<Item = &TensorInfo> {
         self.tensors.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gstr(s: &str) -> Vec<u8> {
+        let mut v = (s.len() as u64).to_le_bytes().to_vec();
+        v.extend_from_slice(s.as_bytes());
+        v
+    }
+
+    fn entry(name: &str, dims: &[u64], id: u32, offset: u64) -> Vec<u8> {
+        let mut v = gstr(name);
+        v.extend_from_slice(&(dims.len() as u32).to_le_bytes());
+        dims.iter()
+            .for_each(|d| v.extend_from_slice(&d.to_le_bytes()));
+        v.extend_from_slice(&id.to_le_bytes());
+        v.extend_from_slice(&offset.to_le_bytes());
+        v
+    }
+
+    fn no_meta() -> Metadata {
+        Metadata::parse(&mut Cursor::new(&[]), 0).unwrap()
+    }
+
+    fn aligned_meta(align: u32) -> Metadata {
+        let mut v = gstr("general.alignment");
+        v.extend_from_slice(&4u32.to_le_bytes());
+        v.extend_from_slice(&align.to_le_bytes());
+        Metadata::parse(&mut Cursor::new(&v), 1).unwrap()
+    }
+
+    /// Pads `body` out to `total` bytes so the range check has a file to run past.
+    fn parse(body: &[u8], total: usize, count: u64, meta: &Metadata) -> Result<TensorTable> {
+        let mut file = body.to_vec();
+        file.resize(total.max(body.len()), 0);
+        TensorTable::parse(&mut Cursor::new(&file), count, meta)
+    }
+
+    fn info(dims: &[u64], dtype: DType) -> TensorInfo {
+        TensorInfo {
+            name: "w".into(),
+            dims: dims.to_vec(),
+            dtype,
+            offset: 0,
+        }
+    }
+
+    #[test]
+    fn byte_length_follows_the_block_layout() {
+        assert_eq!(info(&[100], DType::F32).byte_len(), 400);
+        assert_eq!(info(&[100], DType::F16).byte_len(), 200);
+        // 192 elements is 6 blocks of 32, and a block is 2 bytes of scale plus
+        // 32 of quants.
+        assert_eq!(info(&[64, 3], DType::Q8_0).byte_len(), 6 * 34);
+        assert_eq!(info(&[2048, 32000], DType::Q8_0).byte_len(), 69_632_000);
+    }
+
+    #[test]
+    fn offsets_come_back_absolute() {
+        let mut body = entry("a", &[32], 8, 0);
+        body.extend(entry("b", &[8], 0, 64));
+        // Each entry is 33 bytes, so the data section starts at the 96 boundary.
+        let table = parse(&body, 4096, 2, &no_meta()).unwrap();
+        assert_eq!(table.data_start(), 96);
+        assert_eq!(table.get("a").unwrap().offset, 96);
+        assert_eq!(table.get("b").unwrap().offset, 160);
+        assert!(table.get("c").is_none());
+    }
+
+    #[test]
+    fn the_alignment_key_moves_the_data_section() {
+        let body = entry("a", &[32], 8, 0);
+        let table = parse(&body, 4096, 1, &aligned_meta(256)).unwrap();
+        assert_eq!(table.data_start(), 256);
+        assert_eq!(table.get("a").unwrap().offset, 256);
+    }
+
+    #[test]
+    fn a_tensor_running_past_the_end_is_rejected() {
+        let body = entry("big", &[1024], 0, 0);
+        // The one entry is 35 bytes, so data starts at 64 and 4096 bytes of F32
+        // need the file to reach 4160.
+        assert!(parse(&body, 4160, 1, &no_meta()).is_ok());
+        match parse(&body, 4159, 1, &no_meta()) {
+            Err(Error::TensorRange { tensor, .. }) => assert_eq!(tensor, "big"),
+            other => panic!("expected TensorRange, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_offset_near_u64_max_does_not_wrap() {
+        let body = entry("w", &[8], 0, u64::MAX - 8);
+        assert!(matches!(
+            parse(&body, 4096, 1, &no_meta()),
+            Err(Error::TensorRange { .. })
+        ));
+    }
+
+    #[test]
+    fn q4_k_is_named_in_the_error() {
+        let body = entry("blk.0.ffn_down.weight", &[256, 256], 12, 0);
+        match parse(&body, 4096, 1, &no_meta()) {
+            Err(Error::UnknownDtype { id, tensor }) => {
+                assert_eq!(id, 12);
+                assert_eq!(tensor, "blk.0.ffn_down.weight");
+            }
+            other => panic!("expected UnknownDtype, got {other:?}"),
+        }
     }
 }
