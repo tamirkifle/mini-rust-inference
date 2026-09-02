@@ -11,10 +11,9 @@ pub struct KvCache {
 
 impl KvCache {
     pub fn new(n_layers: usize, max_seq: usize, heads: Heads) -> Self {
-        // layers * max_seq * n_kv_heads * head_dim floats, and again for V.
-        // TinyLlama at 2048 context is 22 * 2048 * 4 * 64 * 4 B * 2 = 92 MiB.
-        // It is allocated once because a Vec that grew mid-generation would
-        // copy all of that, on some token nobody can predict.
+        // layers * max_seq * n_kv_heads * head_dim floats, and again for V:
+        // TinyLlama at 2048 context is 22 * 2048 * 4 * 64 * 4 B * 2 = 92 MB,
+        // taken once so no token pays for a realloc that copies all of it.
         let floats = n_layers * max_seq * heads.kv_dim();
         Self {
             k: vec![0.0; floats],
@@ -94,9 +93,8 @@ mod tests {
         }
     }
 
-    /// The gate for this module. Wrong row or layer arithmetic in the cache
-    /// still produces plausible numbers; it shows up as text that degrades a
-    /// couple of hundred tokens in, which no smaller test would catch.
+    /// The gate for this module. Wrong row or layer arithmetic still produces
+    /// plausible numbers, and surfaces as text that degrades 200 tokens in.
     #[test]
     fn cached_decode_matches_recomputing_the_prefix_each_step() {
         let h = heads(32, 4);
