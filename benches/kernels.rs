@@ -112,9 +112,19 @@ fn smoke() {
     naive(&a, &wf, &mut want, k, n);
     let mut got = vec![0.0f32; m * n];
     matmul_nt(&a, &wf, &mut got, m, k, n);
-    // Rayon splits output rows and never the chain of adds inside one, so these
-    // are equal bit for bit and not merely close.
-    assert_eq!(got, want, "matmul_nt is not the naive rung plus rayon");
+    // Not bit-identical: rung 1 keeps one accumulator and matmul_nt keeps eight,
+    // so they sum the same products in a different order. The bound is the one
+    // src/ops/matmul.rs derives, k * f32::EPSILON of the magnitude sum, and here
+    // every product is under 1 so k stands in for that sum.
+    let slack = got
+        .iter()
+        .zip(&want)
+        .fold(0.0f32, |s, (&g, &w)| s.max((g - w).abs()))
+        / (k as f32 * f32::EPSILON * k as f32);
+    assert!(
+        slack < 1.0,
+        "matmul_nt is not the naive rung reordered: {slack}"
+    );
 
     let w = q8_weights(n, k / 32, 9);
     let mut deq = vec![0.0f32; n * k];
@@ -138,7 +148,7 @@ fn smoke() {
         rel < 1e-2,
         "matmul_q8 is not the same product: rel L2 {rel}"
     );
-    println!("rungs agree: f32 bit-identical, q8_0 within {rel:.1e}");
+    println!("rungs agree: f32 within {slack:.1e} of its rounding bound, q8_0 within {rel:.1e}");
 }
 
 fn main() {
