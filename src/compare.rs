@@ -116,12 +116,13 @@ impl Row {
     /// Character index of the first disagreement, counting a shorter
     /// continuation as a disagreement at its own end.
     fn diverges_at(&self, other: &str) -> Option<usize> {
-        let (mine, theirs) = (self.text.chars(), other.chars());
-        mine.clone()
-            .zip(theirs)
+        let (engine, reference) = (self.text.chars(), other.chars());
+        engine
+            .clone()
+            .zip(reference)
             .position(|(a, b)| a != b)
             .or_else(|| {
-                let n = mine.count().min(other.chars().count());
+                let n = engine.count().min(other.chars().count());
                 (self.text.chars().count() != other.chars().count()).then_some(n)
             })
     }

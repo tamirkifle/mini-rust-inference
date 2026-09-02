@@ -169,8 +169,8 @@ fn load(name: &str, model: &str) -> Option<(Golden, Vec<f32>, Vec<u8>, usize)> {
     let table = TensorTable::parse(&mut cur, header.tensor_count, &kv).unwrap();
 
     let info = table.get(&json::text(meta, "tensor")).unwrap();
-    // The tool resolves the data section itself, so this checks our alignment
-    // rounding against a second opinion.
+    // The tool resolves the data section itself, so this checks the crate's
+    // alignment rounding against a second opinion.
     assert_eq!(info.offset as f64, json::num(meta, "abs_offset"), "{name}");
     let k_in = json::num(meta, "k_in") as usize;
     assert_eq!(info.dims[0] as usize, k_in, "{name}");
