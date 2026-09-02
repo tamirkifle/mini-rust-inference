@@ -1,0 +1,37 @@
+general.architecture str
+general.type str
+general.name str
+general.organization str
+general.finetune str
+general.basename str
+general.size_label str
+general.license str
+general.languages arr[str,1]
+llama.block_count u32 = 30
+llama.context_length u32 = 8192
+llama.embedding_length u32 = 576
+llama.feed_forward_length u32 = 1536
+llama.attention.head_count u32 = 9
+llama.attention.head_count_kv u32 = 3
+llama.rope.freq_base f32 = 100000.000000
+llama.attention.layer_norm_rms_epsilon f32 = 0.000010
+general.file_type u32 = 7
+llama.vocab_size u32 = 49152
+llama.rope.dimension_count u32 = 64
+tokenizer.ggml.add_space_prefix bool = false
+tokenizer.ggml.add_bos_token bool = false
+tokenizer.ggml.model str
+tokenizer.ggml.pre str
+tokenizer.ggml.tokens arr[str,49152]
+tokenizer.ggml.token_type arr[i32,49152]
+tokenizer.ggml.merges arr[str,48900]
+tokenizer.ggml.bos_token_id u32 = 1
+tokenizer.ggml.eos_token_id u32 = 2
+tokenizer.ggml.unknown_token_id u32 = 0
+tokenizer.ggml.padding_token_id u32 = 2
+tokenizer.chat_template str
+general.quantization_version u32 = 2
+quantize.imatrix.file str
+quantize.imatrix.dataset str
+quantize.imatrix.entries_count i32 = 210
+quantize.imatrix.chunks_count i32 = 141

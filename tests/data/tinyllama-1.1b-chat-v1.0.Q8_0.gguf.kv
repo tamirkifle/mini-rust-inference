@@ -1,0 +1,23 @@
+general.architecture str
+general.name str
+llama.context_length u32 = 2048
+llama.embedding_length u32 = 2048
+llama.block_count u32 = 22
+llama.feed_forward_length u32 = 5632
+llama.rope.dimension_count u32 = 64
+llama.attention.head_count u32 = 32
+llama.attention.head_count_kv u32 = 4
+llama.attention.layer_norm_rms_epsilon f32 = 0.000010
+llama.rope.freq_base f32 = 10000.000000
+general.file_type u32 = 7
+tokenizer.ggml.model str
+tokenizer.ggml.tokens arr[str,32000]
+tokenizer.ggml.scores arr[f32,32000]
+tokenizer.ggml.token_type arr[i32,32000]
+tokenizer.ggml.merges arr[str,61249]
+tokenizer.ggml.bos_token_id u32 = 1
+tokenizer.ggml.eos_token_id u32 = 2
+tokenizer.ggml.unknown_token_id u32 = 0
+tokenizer.ggml.padding_token_id u32 = 2
+tokenizer.chat_template str
+general.quantization_version u32 = 2
