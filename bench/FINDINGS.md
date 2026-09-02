@@ -202,8 +202,9 @@ cargo bench --bench kernels
 **The blocking is a pessimization, at both shapes.** 120 ms against 83, and 7.91 against
 3.60. `TILE = 64` was chosen to put three live panels inside a 128 KiB L1D, and it does, and
 it still loses to a plain stride-1 triple loop that the compiler vectorizes without help.
-The 8.6x between the naive rung and the rayon rung at 1024^3 is threading and nothing else,
-because rungs two and three run the identical loop nest. Do not read the ladder as tiling
+The 7.6x between the serial blocked rung and the rayon rung at 1024^3 is threading and
+nothing else, because rungs two and three run the identical loop nest; against the naive
+rung the rayon one is only 5.3x. Do not read the ladder as tiling
 plus threading; read it as threading paying for tiling's overhead and then some.
 
 **At the decode shape the rayon rung is not threaded at all.** `matmul` chunks `c` by 64
