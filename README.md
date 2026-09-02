@@ -2,7 +2,7 @@
 
 Llama inference on CPU, in Rust, reading unmodified llama.cpp GGUF files. No torch, no
 ggml, no BLAS: the dependency list is `memmap2` for the file and `rayon` for the thread
-pool, and `Cargo.toml` has nothing else in it. 2,342 lines of code.
+pool, and `Cargo.toml` has nothing else in it.
 
 ```
 $ inferrs generate models/Llama-160M-Chat-v1.Q8_0.gguf \
