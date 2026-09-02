@@ -1,14 +1,12 @@
 //! Logits for one prompt against `mini-rust-inference`, a predecessor engine
-//! that was checked against llama.cpp token by token. Skipped when `models/`
-//! is absent.
+//! checked against llama.cpp token by token. Its f32 dump is what is pinned
+//! below, so these are recorded fixtures: nothing in this repo reproduces the
+//! table. Skipped when `models/` is absent.
 //!
-//! The pinned values came off that engine's f32 path, so they carry no
-//! quantization error. Ours do: the Q8_0 kernel quantizes activations, and the
-//! whole-vocab max absolute error against those f32 values measured 0.315 on
-//! Llama-160M and 0.205 on TinyLlama. Its own Q8_0 path sat the same 1.0e-2
-//! relative L2 from its f32 path, which is what makes the bound below read as
-//! quantization noise rather than a kernel gap. Nothing in this repo can
-//! reproduce the table: that would take the other engine or llama.cpp.
+//! Those values carry no quantization error; ours do, since the Q8_0 kernel
+//! quantizes activations. Max absolute error over the whole vocabulary
+//! measured 0.315 on Llama-160M and 0.205 on TinyLlama, and that engine's own
+//! Q8_0 path sat the same 1.0e-2 relative L2 from its f32, so this is noise.
 
 use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::Model;
