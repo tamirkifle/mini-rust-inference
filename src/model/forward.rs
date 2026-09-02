@@ -83,3 +83,53 @@ impl<'a> Model<'a> {
         self.cache.max_seq()
     }
 }
+
+/// One layer, in place on `b.x`. Both sublayers add onto the residual stream
+/// instead of replacing it, and both norm the stream into `b.norm` and leave
+/// `b.x` alone — a norm written back over `b.x` is the classic silent bug here.
+fn block(
+    w: &Layer,
+    layer: usize,
+    pos: usize,
+    c: &Config,
+    rope: &RopeTable,
+    cache: &mut KvCache,
+    b: &mut Buffers,
+) {
+    let n = b.x.len() / c.embed;
+    norm_rows(&mut b.norm, &b.x, &w.attn_norm, c.rms_eps);
+    w.wq.forward(&b.norm, &mut b.q, n);
+    w.wk.forward(&b.norm, &mut b.k, n);
+    w.wv.forward(&b.norm, &mut b.v, n);
+    // Q and K rotate; V does not. Row t of this call is absolute position
+    // pos + t, which is the whole of what separates prefill from decode.
+    for (t, row) in b.q.chunks_exact_mut(c.heads.dim()).enumerate() {
+        rope.apply(row, pos + t);
+    }
+    for (t, row) in b.k.chunks_exact_mut(c.heads.kv_dim()).enumerate() {
+        rope.apply(row, pos + t);
+    }
+    cache.attend(layer, pos, &mut b.attn, &b.q, &b.k, &b.v);
+    w.wo.forward(&b.attn, &mut b.delta, n);
+    add(&mut b.x, &b.delta);
+
+    norm_rows(&mut b.norm, &b.x, &w.ffn_norm, c.rms_eps);
+    w.gate.forward(&b.norm, &mut b.gate, n);
+    w.up.forward(&b.norm, &mut b.up, n);
+    swiglu(&mut b.gate, &b.up);
+    w.down.forward(&b.gate, &mut b.delta, n);
+    add(&mut b.x, &b.delta);
+}
+
+fn norm_rows(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
+    let embed = weight.len();
+    for (o, row) in out.chunks_exact_mut(embed).zip(x.chunks_exact(embed)) {
+        rmsnorm(o, row, weight, eps);
+    }
+}
+
+fn add(x: &mut [f32], delta: &[f32]) {
+    for (a, &d) in x.iter_mut().zip(delta) {
+        *a += d;
+    }
+}
