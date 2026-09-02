@@ -40,7 +40,4 @@ ref cmd: llama-completion -m <model> -p 'The capital of France is' -n <N> --temp
 idle after       : CPU idle: 93.18%
 reclaimable after: 5977 MB
 
-llama-completion --version:
-ggml_metal_device_init: tensor API disabled for pre-M5 and pre-A19 devices
-ggml_metal_library_init: using embedded metal library
-ggml_metal_library_init: loaded in 0.007 sec
+llama-completion --version: 8240 (d088d5b74), homebrew, AppleClang 17.0.0
