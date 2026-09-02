@@ -1,10 +1,8 @@
-//! Per-row kernels: normalisation, the attention softmax, and the FFN
-//! non-linearity. All of them work in place on contiguous rows.
+//! Per-row kernels, all of them writing into a contiguous row.
 
-/// `weight * x / sqrt(mean(x^2) + eps)`, over one row.
-///
-/// `eps` is the model's `llama.attention.layer_norm_rms_epsilon`, not a
-/// constant. It is 1e-5 in the three files here and 1e-6 in Llama-3.
+/// `weight * x / sqrt(mean(x^2) + eps)`, over one row. `eps` is the file's
+/// `llama.attention.layer_norm_rms_epsilon`: 1e-6 in Llama-160M, 1e-5 in the
+/// other two models here, so it cannot be a constant.
 pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
     assert_eq!(x.len(), weight.len());
     assert_eq!(x.len(), out.len());
@@ -15,10 +13,8 @@ pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
     }
 }
 
-/// Softmax in place over one row of attention scores.
-///
-/// Subtracting the row max is not a refinement. Scores reach the hundreds once
-/// the context is long, `exp(800)` is `inf` in f32, and `inf / inf` is NaN.
+/// Softmax in place over one row. The max subtraction is not a refinement:
+/// `exp(800)` is `inf` in f32 and `inf / inf` is NaN.
 pub fn softmax(row: &mut [f32]) {
     if row.is_empty() {
         return;
@@ -35,10 +31,8 @@ pub fn softmax(row: &mut [f32]) {
     }
 }
 
-/// `x * sigmoid(x)`, spelled as a divide so both tails behave: at large
-/// negative x the denominator overflows to inf and the result saturates at
-/// -0.0, where the `exp(x) / (1 + exp(x))` spelling gives NaN at large
-/// positive x instead.
+/// `x * sigmoid(x)`, as a divide so the tails saturate. `exp(x) / (1 + exp(x))`
+/// goes NaN above x = 88.72; here the overflow lands in a denominator instead.
 #[inline]
 pub fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
