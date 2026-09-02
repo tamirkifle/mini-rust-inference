@@ -2,6 +2,7 @@
 //! from the ggml spec and shares no code with this crate. A round-trip through
 //! a Rust encoder would only prove the encoder and decoder agree.
 
+mod fixture;
 mod json;
 
 use inferrs::gguf::{
@@ -154,12 +155,10 @@ fn the_direct_kernel_tracks_the_dequantized_product() {
     }
 }
 
-/// `None` when the model file is absent; `models/` is a gitignored symlink.
+/// `None` when the model file is absent or is a different conversion of the
+/// same model; `models/` is a gitignored symlink.
 fn load(name: &str, model: &str) -> Option<(Golden, Vec<f32>, Vec<u8>, usize)> {
-    let path = format!("models/{model}");
-    if !std::path::Path::new(&path).exists() {
-        return None;
-    }
+    let path = fixture::recorded(model)?;
     let g = Golden::load(name);
     let meta = g.section("meta");
     let map = Mapping::open(&path).unwrap();

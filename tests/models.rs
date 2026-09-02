@@ -1,5 +1,8 @@
 //! Header counts for the three files in `models/`, against what llama.cpp
-//! reports. Skipped when they are absent; models/ is a gitignored symlink.
+//! reports. Every fixture here is pinned to one conversion of one model, so
+//! `fixture::recorded` checks the file before the assertions do.
+
+mod fixture;
 
 use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable, Value};
 
@@ -14,10 +17,9 @@ const EXPECTED: &[(&str, u64, u64)] = &[
 fn header_counts_match_llama_cpp() {
     let mut seen = 0;
     for &(name, tensors, metadata) in EXPECTED {
-        let path = format!("models/{name}");
-        if !std::path::Path::new(&path).exists() {
+        let Some(path) = fixture::recorded(name) else {
             continue;
-        }
+        };
         let map = Mapping::open(&path).unwrap();
         let header = Header::parse(&mut Cursor::new(&map)).unwrap();
         assert_eq!(header.version, 3, "{name}");
@@ -66,10 +68,9 @@ fn metadata(path: &str) -> Metadata {
 #[test]
 fn every_key_matches_the_llama_cpp_dump() {
     for &(name, _, _) in EXPECTED {
-        let path = format!("models/{name}");
-        if !std::path::Path::new(&path).exists() {
+        let Some(path) = fixture::recorded(name) else {
             continue;
-        }
+        };
         let want = std::fs::read_to_string(format!("tests/data/{name}.kv")).unwrap();
         let got: String = metadata(&path)
             .iter()
@@ -101,10 +102,9 @@ fn tinyllama_reads_as_a_22_layer_llama() {
 #[test]
 fn the_tensor_table_matches_the_recorded_dump() {
     for &(name, count, _) in EXPECTED {
-        let path = format!("models/{name}");
-        if !std::path::Path::new(&path).exists() {
+        let Some(path) = fixture::recorded(name) else {
             continue;
-        }
+        };
         let want = std::fs::read_to_string(format!("tests/data/{name}.tensors")).unwrap();
         let map = Mapping::open(&path).unwrap();
         let mut cur = Cursor::new(&map);
