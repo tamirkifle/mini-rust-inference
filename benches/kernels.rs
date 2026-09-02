@@ -160,9 +160,8 @@ fn main() {
     if cfg!(debug_assertions) {
         return smoke();
     }
-    // No AVX2 or INT8-intrinsic rung: this machine is aarch64, an x86 rung here
-    // would never execute, and the old repo carried a wrong AVX2 kernel for
-    // months for exactly that reason.
+    // No AVX2 or INT8-intrinsic rung: this machine is aarch64, so an x86 rung
+    // would never execute here and nothing would catch it being wrong.
     ladder(1024, 1024, 1024, 5);
     ladder(1, 4096, 11008, 9);
 }
