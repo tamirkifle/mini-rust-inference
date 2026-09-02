@@ -17,7 +17,8 @@ const USAGE: &str = "\
 usage: inferrs <model.gguf> --tensors [--offsets]
        inferrs generate <model.gguf> --prompt <text> [-n <tokens>] [--stats]
                         [--temp <t>] [--top-k <k>] [--top-p <p>] [--seed <n>]
-                        [--weights q8|f32] [--dump-logits <path>]";
+                        [--weights q8|f32] [--max-seq-len <n>] [--token-ids]
+                        [--dump-logits <path>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -104,7 +105,12 @@ fn generate(args: &[String]) -> gguf::Result<()> {
         return Err(Error::BadConfig("generate wants a model path and --prompt"));
     };
     let steps = number(args, &["-n", "--max-tokens"], 16, "-n wants a token count")?;
-    let max_seq = number(args, &["--max-seq-len"], MAX_SEQ, "--max-seq-len wants a length")?;
+    let max_seq = number(
+        args,
+        &["--max-seq-len"],
+        MAX_SEQ,
+        "--max-seq-len wants a length",
+    )?;
 
     let loading = Instant::now();
     let (map, _, meta, table) = open(path)?;
@@ -136,7 +142,14 @@ fn generate(args: &[String]) -> gguf::Result<()> {
     if let Some(path) = dump_to {
         std::fs::write(path, dump)?;
     }
-    println!("{}", session.tokenizer().decode(&ids));
+    if args.iter().any(|a| a == "--token-ids") {
+        // One line, space separated, and nothing else on stdout: the gate
+        // diffs `tail -1` of two builds.
+        let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+        println!("{}", ids.join(" "));
+    } else {
+        println!("{}", session.tokenizer().decode(&ids));
+    }
     // Stats go to stderr so a piped run still gets only the tokens.
     if args.iter().any(|a| a == "--stats") {
         eprintln!("{stats}");
