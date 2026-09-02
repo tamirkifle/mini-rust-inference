@@ -40,3 +40,67 @@ pub fn strides(dims: &[usize]) -> Vec<usize> {
     }
     s
 }
+
+/// Start and width of the run `index` selects, where `index` names every axis
+/// but the last. `None` on any out-of-range axis, so a bad index is caught in
+/// release too and not just by a debug assertion.
+fn row_span(dims: &[usize], index: &[usize]) -> Option<(usize, usize)> {
+    if dims.is_empty() || index.len() + 1 != dims.len() {
+        return None;
+    }
+    let mut row = 0;
+    for (axis, &i) in index.iter().enumerate() {
+        if i >= dims[axis] {
+            return None;
+        }
+        row = row * dims[axis] + i;
+    }
+    let width = dims[dims.len() - 1];
+    Some((row * width, width))
+}
+
+/// A borrowed buffer plus the dims to read it under.
+#[derive(Debug, Clone, Copy)]
+pub struct TensorView<'a> {
+    data: &'a [f32],
+    dims: &'a [usize],
+}
+
+impl<'a> TensorView<'a> {
+    pub fn new(data: &'a [f32], dims: &'a [usize]) -> Result<Self> {
+        if numel(dims) != data.len() {
+            return Err(ShapeError {
+                dims: dims.to_vec(),
+                len: data.len(),
+            });
+        }
+        Ok(Self { data, dims })
+    }
+
+    pub fn dims(&self) -> &'a [usize] {
+        self.dims
+    }
+
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &'a [f32] {
+        self.data
+    }
+
+    /// The contiguous run along the last axis at `index`.
+    pub fn row(&self, index: &[usize]) -> Option<&'a [f32]> {
+        let (start, width) = row_span(self.dims, index)?;
+        self.data.get(start..start + width)
+    }
+
+    pub fn get(&self, index: &[usize]) -> Option<f32> {
+        let (last, lead) = index.split_last()?;
+        self.row(lead)?.get(*last).copied()
+    }
+}
