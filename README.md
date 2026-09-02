@@ -127,3 +127,18 @@ logits is 0.20 to 0.22, so Q8_0 activation rounding decides them rather than the
 What says that is the f32 arm: 9.0e-7 and 1.3e-6 relative L2, argmax agreeing 4 times out
 of 4. A wrong rope pairing or KV index would not disappear when the weights stop being
 quantized.
+
+## What it does not do
+
+- No GPU, no server, no batching above 1 outside prefill, no concurrent sessions.
+- F32, F16 and Q8_0 only. Q4_0, Q4_K and Q6_K are not implemented, so most
+  `*-Q4_K_M.gguf` downloads will not load at all.
+- The tokenizer needs `tokenizer.ggml.scores`. GPT-2-style `merges` vocabularies fail,
+  which rules out SmolLM, Qwen, Phi and Llama-3. SmolLM2-135M sits in `models/` as the
+  negative test for exactly that.
+- Contexts past 800 tokens are untested. The sweep stops there because a 16 GiB machine
+  stops it there, and `O(context)` attention means the interesting part is further out.
+- Top-k and top-p are implemented and never timed. Every figure above is greedy.
+- No throughput floor is enforced in the test suite. `forty_tokens` asserts only that the
+  clock advanced, so `bench/FINDINGS.md` is the only guard against a decode regression.
+- The harness is macOS-only, and every measurement here came off one laptop.
