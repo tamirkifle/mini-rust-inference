@@ -168,3 +168,89 @@ impl Tensor {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ramp(dims: &[usize]) -> Tensor {
+        let n = numel(dims);
+        Tensor::new((0..n).map(|i| i as f32).collect(), dims.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn strides_are_products_of_the_axes_to_the_right() {
+        assert_eq!(strides(&[7]), [1]);
+        assert_eq!(strides(&[2, 3]), [3, 1]);
+        assert_eq!(strides(&[2, 3, 4]), [12, 4, 1]);
+        assert_eq!(strides(&[5, 2, 3, 4]), [24, 12, 4, 1]);
+        assert!(strides(&[]).is_empty());
+    }
+
+    #[test]
+    fn index_matches_the_stride_sum() {
+        let t = ramp(&[5, 2, 3, 4]);
+        let s = strides(t.dims());
+        for i in 0..5 {
+            for j in 0..2 {
+                for k in 0..3 {
+                    for l in 0..4 {
+                        let flat = i * s[0] + j * s[1] + k * s[2] + l * s[3];
+                        assert_eq!(t.view().get(&[i, j, k, l]), Some(flat as f32));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reshape_keeps_element_order() {
+        let mut t = ramp(&[2, 3, 4]);
+        let before = t.as_slice().to_vec();
+        t.reshape(vec![4, 6]).unwrap();
+        assert_eq!(t.as_slice(), &before[..]);
+        assert_eq!(t.row(&[2]), Some(&before[12..18]));
+        t.reshape(vec![24]).unwrap();
+        assert_eq!(t.view().get(&[17]), Some(17.0));
+    }
+
+    #[test]
+    fn a_row_is_the_last_axis_at_that_position() {
+        let t = ramp(&[3, 2, 4]);
+        assert_eq!(t.row(&[0, 0]), Some(&[0.0, 1.0, 2.0, 3.0][..]));
+        assert_eq!(t.row(&[2, 1]), Some(&[20.0, 21.0, 22.0, 23.0][..]));
+    }
+
+    #[test]
+    fn out_of_range_indexing_returns_none() {
+        let t = ramp(&[3, 2, 4]);
+        assert_eq!(t.row(&[3, 0]), None);
+        assert_eq!(t.row(&[0, 2]), None);
+        assert_eq!(t.row(&[0]), None, "one index short of the last axis");
+        assert_eq!(t.row(&[0, 0, 0]), None);
+        assert_eq!(t.view().get(&[2, 1, 4]), None);
+        assert_eq!(t.view().get(&[]), None);
+    }
+
+    #[test]
+    fn dims_that_do_not_fit_the_buffer_are_rejected() {
+        let err = Tensor::new(vec![0.0; 7], vec![2, 3]).unwrap_err();
+        assert_eq!(err.to_string(), "shape [2, 3] needs 6 elements, buffer has 7");
+
+        let mut t = ramp(&[2, 3]);
+        assert!(t.reshape(vec![4, 2]).is_err());
+        assert_eq!(t.dims(), [2, 3]);
+
+        let dims = [3, 3];
+        assert!(TensorView::new(&[0.0; 6], &dims).is_err());
+    }
+
+    #[test]
+    fn row_mut_writes_where_the_view_reads() {
+        let mut t = Tensor::zeros(vec![4, 3]);
+        t.row_mut(&[2]).unwrap().copy_from_slice(&[1.0, 2.0, 3.0]);
+        assert_eq!(t.view().get(&[2, 1]), Some(2.0));
+        assert_eq!(&t.as_slice()[6..9], &[1.0, 2.0, 3.0]);
+        assert!(t.row_mut(&[4]).is_none());
+    }
+}
