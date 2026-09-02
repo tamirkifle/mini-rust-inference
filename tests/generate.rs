@@ -134,7 +134,8 @@ fn greedy_decode_matches_a_hand_rolled_loop() {
 /// Greedy token IDs from `mini-rust-inference`, whose own IDs were checked
 /// against llama.cpp. Both engines run Q8_0 here, and these two prompts are ones
 /// where the activation roundings do not flip a near-tie, so a diff means the
-/// arithmetic moved. The two prompts that do flip are in `bench/FINDINGS.md`.
+/// arithmetic moved. `inferrs compare` is where the prompts that do flip show
+/// up, with the top-2 logit gap that let them.
 const GOLDEN: [(&str, &str, &str); 2] = [
     (
         MODELS[0],
