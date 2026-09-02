@@ -9,6 +9,8 @@
 use std::fmt;
 use std::process::Command;
 
+use crate::session::Session;
+
 /// Enough shapes to catch a wrong tokenizer — numerals, a comma-heavy opener,
 /// a question — and short enough that four reference runs stay under a minute.
 pub const PROMPTS: [&str; 4] = [
@@ -96,10 +98,21 @@ pub struct Row {
     pub prompt: &'static str,
     pub tokens: Vec<u32>,
     pub text: String,
+    /// Per decode step: the top-2 logit gap, and how many characters of `text`
+    /// exist once that step's token is appended.
+    pub margins: Vec<(f32, usize)>,
     pub reference: Result<RefRun, String>,
 }
 
 impl Row {
+    /// The step a character index lands in, with the margin this engine had
+    /// there. A greedy flip under a margin near zero is the two engines
+    /// rounding Q8_0 differently; one under a wide margin is a bug.
+    fn margin_at(&self, at: usize) -> Option<(usize, f32)> {
+        let step = self.margins.iter().position(|&(_, end)| end > at)?;
+        Some((step, self.margins[step].0))
+    }
+
     /// Character index of the first disagreement, counting a shorter
     /// continuation as a disagreement at its own end.
     fn diverges_at(&self, other: &str) -> Option<usize> {
@@ -144,7 +157,7 @@ impl fmt::Display for Report<'_> {
             "  steps      {} per prompt, greedy, CPU only\n",
             self.steps
         )?;
-        writeln!(f, "  {:<16}{:<34}prompt", "prompt tokens", "continuation")?;
+        writeln!(f, "  {:<41}{:<14}continuation", "prompt", "prompt tokens")?;
 
         let (mut tokens_ok, mut text_ok, mut ran) = (0, 0, 0);
         let mut diverged = Vec::new();
@@ -162,11 +175,14 @@ impl fmt::Display for Report<'_> {
                     (tokens(&row.tokens, &r.tokens), text(&row.text, at))
                 }
             };
-            writeln!(f, "  {a:<16}{b:<34}{:?}", row.prompt)?;
+            writeln!(f, "  {:<41}{a:<14}{b}", format!("{:?}", row.prompt))?;
         }
 
         for (row, r, at) in diverged {
             writeln!(f, "\n  {:?} from char {at}", row.prompt)?;
+            if let Some((step, gap)) = row.margin_at(at) {
+                writeln!(f, "    step {step}, our top-2 logit gap there was {gap:.4}")?;
+            }
             writeln!(f, "    reference  {}", snippet(&r.text, at))?;
             writeln!(f, "    inferrs    {}", snippet(&row.text, at))?;
         }
@@ -189,9 +205,49 @@ fn tokens(ours: &[u32], theirs: &[u32]) -> String {
 }
 
 fn text(ours: &str, at: Option<usize>) -> String {
-    let n = ours.chars().count();
     match at {
-        None => format!("identical, {n} chars"),
-        Some(at) => format!("diverges at char {at} of {n}"),
+        None => format!("identical, {} chars", ours.chars().count()),
+        Some(at) => format!("diverges at char {at}"),
     }
+}
+
+/// Distance from the greedy pick to the runner-up, in logits.
+fn top2_gap(logits: &[f32]) -> f32 {
+    let (mut best, mut next) = (f32::MIN, f32::MIN);
+    for &v in logits {
+        if v > best {
+            next = best;
+            best = v;
+        } else if v > next {
+            next = v;
+        }
+    }
+    best - next
+}
+
+/// One session serves every prompt: `generate` prefills from position zero, so
+/// nothing carries over between them.
+pub fn rows(session: &mut Session, r: &Reference) -> Vec<Row> {
+    PROMPTS
+        .iter()
+        .map(|&prompt| {
+            let mut gaps = Vec::new();
+            let (ids, _) = session.generate(prompt, r.steps, &mut |_, logits| {
+                gaps.push(top2_gap(logits))
+            });
+            let tok = session.tokenizer();
+            let margins = gaps
+                .iter()
+                .zip(1..=ids.len())
+                .map(|(&gap, n)| (gap, tok.decode(&ids[..n]).chars().count()))
+                .collect();
+            Row {
+                prompt,
+                tokens: tok.encode(prompt, true),
+                text: tok.decode(&ids).trim_end().to_string(),
+                margins,
+                reference: r.run(prompt),
+            }
+        })
+        .collect()
 }
