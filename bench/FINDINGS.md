@@ -94,7 +94,8 @@ FLAGS="--weights f32" bench/harness/context-sweep.sh \
 | Llama-160M | f32 | 48.8 | 46.2 | 45.1 | 43.4 | -11.1% |
 | TinyLlama-1.1B | q8_0 | 35.7 | 34.4 | 33.5 | 31.9 | -10.6% |
 
-tok/s, median of three, min and max within 1.5% of the median at every point.
+tok/s, median of three. Min and max are within 1.25% of the median at every point but
+TinyLlama at ctx 200, where one run read 35.0 against a 34.4 median, 1.7% high.
 
 So a bare throughput number is worthless here, and the arm that quotes best is the arm that
 decays worst. The percentages disagree; the underlying cost does not. Divide the added
