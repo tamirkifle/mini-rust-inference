@@ -25,6 +25,28 @@ impl KvCache {
         }
     }
 
+    /// Write the K/V rows for positions `pos..` of `layer`, then borrow back
+    /// every row that layer holds, `[pos + n, n_kv_heads * head_dim]`.
+    pub fn append(&mut self, layer: usize, pos: usize, k: &[f32], v: &[f32]) -> (&[f32], &[f32]) {
+        let kv_dim = self.heads.kv_dim();
+        assert!(layer < self.n_layers, "layer {layer} of {}", self.n_layers);
+        assert_eq!(k.len(), v.len(), "k and v cover the same positions");
+        let n = k.len() / kv_dim;
+        assert!(
+            pos + n <= self.max_seq,
+            "position {} is past the {}-token cache",
+            pos + n - 1,
+            self.max_seq
+        );
+        // A layer's plane is `max_seq * kv_dim` whether or not it is full, so
+        // its rows stay contiguous and the prefix needs no copy to be read.
+        let base = layer * self.max_seq * kv_dim;
+        let end = base + (pos + n) * kv_dim;
+        self.k[base + pos * kv_dim..end].copy_from_slice(k);
+        self.v[base + pos * kv_dim..end].copy_from_slice(v);
+        (&self.k[base..end], &self.v[base..end])
+    }
+
     pub fn max_seq(&self) -> usize {
         self.max_seq
     }
