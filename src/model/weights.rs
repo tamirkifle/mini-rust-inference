@@ -43,6 +43,17 @@ impl<'a> Linear<'a> {
         }
     }
 
+    /// Four bytes per weight instead of one, so TinyLlama goes from a 1.1 GB
+    /// mapping to 4.4 GB of heap. It buys a run whose weights lost no bits,
+    /// which is the only baseline the Q8_0 kernel can be measured against.
+    pub fn dequantize(&mut self) {
+        if let Data::Q8(blocks) = self.data {
+            let mut out = vec![0.0; self.k_in * self.n_out];
+            dequantize_into(DType::Q8_0, blocks, &mut out);
+            self.data = Data::F32(out);
+        }
+    }
+
     /// Output row `r` into `dst`, which for `token_embd` is the embedding of
     /// token `r`. One row of Q8_0 is `k_in / 32` whole blocks, so it decodes
     /// without touching its neighbours.
