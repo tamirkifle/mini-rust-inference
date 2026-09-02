@@ -1,11 +1,13 @@
 //! Reader for the GGUF container: header, metadata, tensor table, then the
 //! weight blob. Everything is read through an mmap and never copied.
 
+mod f16;
 mod header;
 mod metadata;
 mod mmap;
 mod tensor;
 
+pub use f16::f16_to_f32;
 pub use header::{Cursor, Header};
 pub use metadata::{Metadata, Value};
 pub use mmap::Mapping;
