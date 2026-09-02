@@ -79,6 +79,7 @@ fn read_array(cur: &mut Cursor<'_>) -> Result<Vec<Value>> {
 
 /// The key-value block, kept in file order so a dump reproduces what a
 /// llama.cpp loader prints. Lookups are a scan; there are a few dozen keys.
+#[derive(Debug)]
 pub struct Metadata {
     pairs: Vec<(String, Value)>,
 }
@@ -167,5 +168,129 @@ impl fmt::Display for Value {
             }
             scalar => write!(f, "{scalar:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gstr(s: &str) -> Vec<u8> {
+        let mut v = (s.len() as u64).to_le_bytes().to_vec();
+        v.extend_from_slice(s.as_bytes());
+        v
+    }
+
+    fn kv(key: &str, ty: u32, payload: &[u8]) -> Vec<u8> {
+        let mut v = gstr(key);
+        v.extend_from_slice(&ty.to_le_bytes());
+        v.extend_from_slice(payload);
+        v
+    }
+
+    fn array(elem: u32, count: u64, body: &[u8]) -> Vec<u8> {
+        let mut v = elem.to_le_bytes().to_vec();
+        v.extend_from_slice(&count.to_le_bytes());
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn parse(bytes: &[u8], count: u64) -> Result<Metadata> {
+        Metadata::parse(&mut Cursor::new(bytes), count)
+    }
+
+    #[test]
+    fn every_scalar_type_round_trips() {
+        let cases: [(u32, Vec<u8>, Value); 12] = [
+            (0, vec![7], Value::U8(7)),
+            (1, vec![0xff], Value::I8(-1)),
+            (2, 258u16.to_le_bytes().into(), Value::U16(258)),
+            (3, (-2i16).to_le_bytes().into(), Value::I16(-2)),
+            (4, 70000u32.to_le_bytes().into(), Value::U32(70000)),
+            (5, (-3i32).to_le_bytes().into(), Value::I32(-3)),
+            (6, 1.5f32.to_le_bytes().into(), Value::F32(1.5)),
+            (7, vec![0], Value::Bool(false)),
+            (8, gstr("llama"), Value::Str("llama".into())),
+            (10, u64::MAX.to_le_bytes().into(), Value::U64(u64::MAX)),
+            (11, (-4i64).to_le_bytes().into(), Value::I64(-4)),
+            (12, (-0.25f64).to_le_bytes().into(), Value::F64(-0.25)),
+        ];
+        let bytes: Vec<u8> = cases
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (ty, payload, _))| kv(&format!("k{i}"), *ty, payload))
+            .collect();
+
+        let meta = parse(&bytes, cases.len() as u64).unwrap();
+        for (i, (ty, _, want)) in cases.iter().enumerate() {
+            assert_eq!(meta.get(&format!("k{i}")), Some(want), "type {ty}");
+        }
+        assert_eq!(meta.str("k8"), Some("llama"));
+        assert_eq!(meta.f32("k6"), Some(1.5));
+        assert_eq!(meta.u32("k0"), Some(7), "a u8 key should widen");
+        assert_eq!(meta.u32("k10"), None, "u64::MAX does not fit a u32");
+    }
+
+    #[test]
+    fn a_string_array_keeps_its_order() {
+        let tokens = ["<unk>", "<s>", "</s>"];
+        let body: Vec<u8> = tokens.iter().flat_map(|s| gstr(s)).collect();
+        let bytes = kv("tokenizer.ggml.tokens", ARRAY, &array(8, 3, &body));
+
+        let meta = parse(&bytes, 1).unwrap();
+        let got = meta.get("tokenizer.ggml.tokens").unwrap().as_array().unwrap();
+        let got: Vec<&str> = got.iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(got, tokens);
+    }
+
+    #[test]
+    fn a_length_past_the_end_is_truncated() {
+        // Each of these would ask for a terabyte before reading a byte.
+        let huge = 1u64 << 40;
+        let mut key_len = huge.to_le_bytes().to_vec();
+        key_len.extend_from_slice(b"k");
+        let cases = [
+            key_len,
+            kv("k", ARRAY, &array(8, huge, &[])),
+            kv("k", ARRAY, &array(6, huge, &[])),
+            kv("k", 8, &huge.to_le_bytes()),
+        ];
+        for (i, bytes) in cases.iter().enumerate() {
+            let err = parse(bytes, 1).unwrap_err();
+            assert!(matches!(err, Error::Truncated { .. }), "case {i}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_array_stops_at_the_end_of_the_buffer() {
+        // Count says four f32 but only three are there: still an error, and the
+        // element size means the remaining-bytes check alone does not catch it.
+        let body = [1.0f32, 2.0, 3.0].map(f32::to_le_bytes).concat();
+        let bytes = kv("k", ARRAY, &array(6, 4, &body));
+        assert!(matches!(
+            parse(&bytes, 1).unwrap_err(),
+            Error::Truncated { .. }
+        ));
+    }
+
+    #[test]
+    fn unreadable_values_are_named() {
+        let nested = kv("k", ARRAY, &array(ARRAY, 1, &array(4, 0, &[])));
+        assert!(matches!(parse(&nested, 1).unwrap_err(), Error::NestedArray));
+
+        let unknown = kv("k", 13, &[0; 8]);
+        assert!(matches!(
+            parse(&unknown, 1).unwrap_err(),
+            Error::UnknownType(13)
+        ));
+
+        let bad_utf8 = {
+            let mut v = gstr("k");
+            v.extend_from_slice(&8u32.to_le_bytes());
+            v.extend_from_slice(&1u64.to_le_bytes());
+            v.push(0xff);
+            v
+        };
+        assert!(matches!(parse(&bad_utf8, 1).unwrap_err(), Error::NotUtf8));
     }
 }
