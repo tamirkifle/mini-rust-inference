@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use inferrs::gguf::{dequantize_into, DType};
 use inferrs::ops::{matmul, matmul_q8};
 
 const TILE: usize = 64;
@@ -133,7 +134,54 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     });
 }
 
+/// The ladder is only a comparison if every rung computes the same product.
+/// This is what `cargo test` gets instead of timings.
+fn smoke() {
+    let (m, k, n) = (5, 256, 192);
+    let (a, b) = (noise(m * k, 7), noise(k * n, 31));
+    let mut want = vec![0.0f32; m * n];
+    naive(&a, &b, &mut want, k, n);
+    let mut got = vec![0.0f32; m * n];
+    blocked(&a, &b, &mut got, k, n);
+    // Blocking splits the chain of adds into runs of TILE but never reorders
+    // it, so these are equal bit for bit and not merely close.
+    assert_eq!(got, want, "the blocked rung reordered the sum");
+    matmul(&a, &b, &mut got, m, k, n);
+    assert_eq!(got, want, "ops::matmul is not the blocked rung plus rayon");
+
+    let w = q8_weights(n, k / 32, 9);
+    let mut wf = vec![0.0f32; n * k];
+    dequantize_into(DType::Q8_0, &w, &mut wf);
+    matmul_q8(&a, &w, &mut got, m, k, n);
+    let (mut err, mut mag) = (0.0f64, 0.0f64);
+    for (i, arow) in a.chunks_exact(k).enumerate() {
+        for (j, wrow) in wf.chunks_exact(k).enumerate() {
+            let r: f64 = arow
+                .iter()
+                .zip(wrow)
+                .map(|(&x, &y)| f64::from(x) * f64::from(y))
+                .sum();
+            err += (f64::from(got[i * n + j]) - r) * (f64::from(got[i * n + j]) - r);
+            mag += r * r;
+        }
+    }
+    // Only the activation is quantized here, and 8 bits over uniform noise puts
+    // the floor near 4e-3.
+    let rel = (err / mag).sqrt();
+    assert!(
+        rel < 1e-2,
+        "q8_0 rung is not the same product: rel L2 {rel}"
+    );
+    println!("rungs agree: f32 bit-identical, q8_0 within {rel:.1e}");
+}
+
 fn main() {
+    // `cargo test --benches` builds this in the dev profile and runs it with no
+    // arguments, and timing an unoptimized build tells you nothing. So the dev
+    // build checks the rungs against each other and skips the clock.
+    if cfg!(debug_assertions) {
+        return smoke();
+    }
     // No AVX2 or INT8-intrinsic rung: this machine is aarch64, an x86 rung here
     // would never execute, and the old repo carried a wrong AVX2 kernel for
     // months for exactly that reason.
