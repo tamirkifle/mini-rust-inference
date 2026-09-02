@@ -1,8 +1,7 @@
 //! Rotary position embeddings, table-driven.
 
-/// Angles for every position the session can reach, built once. A 2048-context
-/// 64-dim head is 64K floats of table against two transcendental calls per
-/// element per token if it were recomputed inline.
+/// Every angle the session can reach, built once. 2048 positions of a 64-dim
+/// head is 512 KB, against two transcendental calls per element per token.
 pub struct RopeTable {
     cos: Vec<f32>,
     sin: Vec<f32>,
@@ -11,9 +10,9 @@ pub struct RopeTable {
 
 impl RopeTable {
     /// `freq_base` is the file's `llama.rope.freq_base`, 10000 in all three
-    /// models here. Angles are accumulated in f64: at position 2000 the
-    /// lowest-frequency angle is 2000 radians, where an f32 product has already
-    /// lost the last four digits before `cos` sees it.
+    /// models here. The angles are f64 because the fastest one reaches 2000
+    /// radians by the end of a 2048-token context, and an f32 product there has
+    /// already dropped four digits before `cos` sees it.
     pub fn new(max_pos: usize, head_dim: usize, freq_base: f32) -> Self {
         assert!(head_dim >= 2 && head_dim % 2 == 0, "head_dim must be even");
         let half = head_dim / 2;
