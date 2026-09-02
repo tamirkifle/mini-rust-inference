@@ -64,14 +64,14 @@ came out worse than expected.
 One machine for all of it: MacBookPro18,3, M1 Pro, 8 performance cores plus 2 efficiency,
 16 GiB, macOS, aarch64. Every figure is a median of three separate process invocations.
 
-Decode throughput against context length, tok/s. Idle 91.9% to 95.4% during these runs. Min
-and max sit within 1.25% of the median at every point but TinyLlama at ctx 200, where one of
-the three runs came in 1.7% high.
+Decode throughput against context length, tok/s. Idle 91.3% to 95.4% during these runs. Min
+and max sit within 1.25% of the median at every point but TinyLlama at ctx 200 and 160M f32
+at ctx 37, where one of the three runs came in 1.7% and 1.8% high.
 
 | model | weights | ctx 37 | ctx 200 | ctx 400 | ctx 800 | falloff |
 |---|---|---:|---:|---:|---:|---:|
 | Llama-160M | q8_0 | 155.0 | 143.7 | 132.6 | 118.6 | -23.5% |
-| Llama-160M | f32 | 48.8 | 46.2 | 45.1 | 43.4 | -11.1% |
+| Llama-160M | f32 | 93.0 | 86.7 | 84.2 | 77.6 | -16.6% |
 | TinyLlama-1.1B | q8_0 | 35.7 | 34.4 | 33.5 | 31.9 | -10.6% |
 
 What not dequantizing is worth. Prefill is a 388-token prompt at `-n 1`, and RSS is the
@@ -103,7 +103,7 @@ own spread across three invocations is wider than this engine's: 266 to 395 tok/
 **A bare tok/s figure means nothing here.** Attention is f32 and linear in context, so the
 arm that quotes best in the first table is also the one that decays worst. Quantizing the
 weights takes work out of the constant term and leaves the linear one alone: the same 763
-tokens of context cost 2.60 µs/token on the q8_0 arm against 3.34 µs/token on the f32 arm.
+tokens of context cost 2.60 µs/token on the q8_0 arm against 2.80 µs/token on the f32 arm.
 
 **Not dequantizing is worth 4.8x memory, and the load column measures nothing.** `load` at
 0.01s is not a fast load, it is an absent one: mmapped weights are never touched at
