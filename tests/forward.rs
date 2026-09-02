@@ -1,7 +1,5 @@
-//! The forward pass over the three files in `models/`. Skipped when they are
-//! absent, since `models/` is a gitignored symlink. Whether the logits are
-//! *right* is a separate question these do not answer: they check that the
-//! pass runs, stays finite, and puts prefill and decode in the same place.
+//! The forward pass over the three files in `models/`, skipped when they are
+//! absent. Whether the logits are *right* is task 18's question, not these.
 
 use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::Model;
@@ -12,8 +10,7 @@ const FILES: &[&str] = &[
     "tinyllama-1.1b-chat-v1.0.Q8_0.gguf",
 ];
 
-// "<s> Hello, my name is" under the Llama vocab. Inside SmolLM2's 49152 too,
-// where it means something else; these tests only need the ids to be legal.
+// "<s> Hello, my name is" under the Llama vocab, and legal under SmolLM2's.
 const PROMPT: [u32; 6] = [1, 15043, 29892, 590, 1024, 338];
 
 fn open(name: &str) -> Option<Mapping> {
@@ -44,8 +41,6 @@ fn every_model_produces_finite_logits() {
         let (lo, hi) = logits
             .iter()
             .fold((f32::MAX, f32::MIN), |(l, h), &v| (l.min(v), h.max(v)));
-        // A pass that lost the residual or double-normed still returns
-        // finite numbers, so the range is a smoke signal and not a gate.
         assert!(hi - lo > 1.0, "{name}: logits span only {}", hi - lo);
         eprintln!("{name}: {} logits in {lo:.3}..{hi:.3}", logits.len());
         seen += 1;
@@ -53,9 +48,8 @@ fn every_model_produces_finite_logits() {
     eprintln!("checked {seen} of {} models", FILES.len());
 }
 
-/// One prompt in a single call against the same prompt fed one token at a
-/// time. Everything that separates the two paths is the position argument:
-/// rope angles and which cache rows a query is allowed to see.
+/// The only thing separating the two paths is `pos`: rope angles, and which
+/// cache rows a query may see.
 #[test]
 fn prefill_and_step_by_step_decode_agree() {
     let mut seen = 0;
@@ -74,9 +68,8 @@ fn prefill_and_step_by_step_decode_agree() {
             .zip(&stepped)
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
-        // Today this is exactly 0 on all three: both paths quantize the same
-        // activation rows and reduce in the same order. The bound is there so
-        // a later kernel that reorders arithmetic fails loudly, not silently.
+        // Exactly 0 on all three today: same activation quantization, same
+        // reduction order. The bound is for a kernel that reorders one.
         assert!(worst < 1e-3, "{name}: logits differ by {worst}");
         eprintln!("{name}: prefill vs decode worst {worst:e}");
         seen += 1;
