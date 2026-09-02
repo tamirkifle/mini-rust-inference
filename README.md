@@ -209,28 +209,43 @@ would not vanish on the f32 arm, where the logits match the older engine to with
 - The tokenizer needs `tokenizer.ggml.scores`. GPT-2-style `merges` vocabularies fail,
   which rules out SmolLM, Qwen, Phi and Llama-3. SmolLM2-135M sits in `models/` as the
   negative test for exactly that.
-- Contexts past 800 tokens are untested. The sweep stops there because a 16 GiB machine
-  stops it there, and `O(context)` attention means the interesting part is further out.
+- No speed comparison against llama.cpp. `inferrs compare` checks agreement, not
+  throughput, and I no longer have a rig I trust for the throughput half: `llama-bench
+  -ngl 0` on this laptop reports a `tg64` below this engine's own decode rate, with a
+  ±9 tok/s standard deviation and `MTL,BLAS` in its backend column. Whatever that
+  measures, it is not llama.cpp on ten CPU threads, so no ratio is quoted here.
+- Contexts past 831 tokens are untested. The sweep stops where a 16 GiB machine stops it,
+  and `O(context)` attention means the interesting part is further out.
 - Top-k and top-p are implemented and never timed. Every figure above is greedy.
-- No throughput floor is enforced in the test suite. `forty_tokens_on_every_model` asserts only that the
-  clock advanced, so `bench/FINDINGS.md` is the only guard against a decode regression.
-- The harness is macOS-only, and every measurement here came off one laptop.
+- `inferrs bench` reads total and free RAM from `sysctl` and `vm_stat` on macOS and from
+  `/proc/meminfo` on Linux, and prints `unknown` on anything else. Core count, timings and
+  peak RSS work everywhere.
+- No throughput floor is enforced in the test suite. `forty_tokens_on_every_model` asserts
+  only that the clock advanced, so a decode regression has to be caught by running
+  `inferrs bench` and noticing.
+- Nothing stops you running TinyLlama at `--weights f32`, which peaked at 5079.6 MB here
+  and would not fit next to much else on a 16 GiB machine.
+- Every measurement above came off one laptop.
 
 ## Reproducing the numbers
 
-The scripts in `bench/harness/` produced every table above and each writes its transcript
-into `bench/results/`. They refuse to run below 70% idle, read CPU from `top -l 2` rather
-than `ps`, and alternate A/B arms instead of running three of one and then three of the other.
+Two commands and a 165 MiB download:
 
 ```
-bench/harness/context-sweep.sh Llama-160M-Chat-v1.Q8_0.gguf "160M q8" q8 32 195 395 795
-bench/harness/bench.sh Llama-160M-Chat-v1.Q8_0.gguf "160M q8" 32 512 q8
-bench/harness/llamacpp-ref.sh Llama-160M-Chat-v1.Q8_0.gguf 32 195 795
-cargo bench --bench kernels
+cargo build --release
+curl -LO https://huggingface.co/afrideva/Llama-160M-Chat-v1-GGUF/resolve/main/llama-160m-chat-v1.q8_0.gguf
+target/release/inferrs bench llama-160m-chat-v1.q8_0.gguf --repeat 3 -n 64
+target/release/inferrs compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
 ```
 
-Run `bench/harness/watchdog.sh` alongside anything that touches TinyLlama at
-`--weights f32`. That arm peaks at 5377 MiB on a 16 GiB machine and has been OOM-killed.
+The transcripts above name `models/`, which is a gitignored symlink to my own copies, so
+the paths differ but the files do not. The second command needs a llama.cpp build on your
+PATH; `brew install llama.cpp` is where mine came from.
+
+Neither command checks whether your machine is busy. The spread column is how you find out
+that it was. The two figures above that these commands do not cover are the kernel ladder,
+which is `cargo bench --bench kernels`, and the thread-width sweep, which is
+`INFERRS_DECODE_THREADS=6 inferrs bench <model> --contexts 768 -n 64 --repeat 3`.
 
 The Q8_0 dequant tests compare against `tools/gguf_q8_golden.py`, which is written from the
 ggml spec and not from this crate. A round-trip through this crate's own encoder proves
@@ -244,9 +259,9 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Rust 1.85, no build script, no features. 96 tests, of which the ones needing a GGUF skip
-themselves when `models/` is absent, which is what CI does on ubuntu and macos-14. The model
-files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
+Rust 1.85, no build script, no features. 111 tests, of which the ones needing a GGUF skip
+themselves when `models/` is absent, which is what CI does on ubuntu-latest and macos-14.
+The model files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
 TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
 
 ## License
