@@ -25,6 +25,25 @@ pub fn matmul(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize)
         .for_each(|(cb, ab)| band(ab, b, cb, k, n));
 }
 
+/// `C = A @ Wt` for `w` in GGUF's own `[n, k]` order, so `c[i, j]` is the dot
+/// of row `i` of `a` with row `j` of `w`. Dequantizing an F16 or F32 weight
+/// leaves it in that order; the transpose that would let `matmul` take it cost
+/// the old repo 1.74 s of load time on TinyLlama and a second full-size buffer.
+pub fn matmul_nt(a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
+    assert_eq!(a.len(), m * k, "a is not {m}x{k}");
+    assert_eq!(w.len(), n * k, "w is not {n}x{k}");
+    assert_eq!(c.len(), m * n, "c is not {m}x{n}");
+    if k == 0 {
+        c.fill(0.0);
+        return;
+    }
+    for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
+        out.par_iter_mut()
+            .zip(w.par_chunks_exact(k))
+            .for_each(|(o, wrow)| *o = row.iter().zip(wrow).map(|(x, y)| x * y).sum());
+    }
+}
+
 fn band(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
     for pp in (0..k).step_by(TILE) {
         let p_end = (pp + TILE).min(k);
@@ -111,6 +130,24 @@ mod tests {
             let err = check(m, k, n);
             assert!(err < 1e-5, "{m}x{k}x{n}: relative error {err}");
         }
+    }
+
+    /// Swapping the two indices of `w` here still passes on a square, so the
+    /// shape has to be one where `n != k`.
+    #[test]
+    fn nt_matches_the_transpose_of_the_nn_kernel() {
+        let (m, k, n) = (5, 96, 40);
+        let (a, w) = (noise(m * k, 7), noise(n * k, 31));
+        let mut wt = vec![0.0; n * k];
+        for (j, wrow) in w.chunks_exact(k).enumerate() {
+            for (p, &v) in wrow.iter().enumerate() {
+                wt[p * n + j] = v;
+            }
+        }
+        let mut c = vec![f32::NAN; m * n];
+        matmul_nt(&a, &w, &mut c, m, k, n);
+        let err = rel_err(&c, &naive(&a, &wt, m, k, n));
+        assert!(err < 1e-5, "relative error {err}");
     }
 
     #[test]
