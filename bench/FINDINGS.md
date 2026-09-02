@@ -139,9 +139,9 @@ Transcript: `bench/results/threads.task23.txt`.
 tok/s, median of three. Every point reproduced within 0.6 tok/s except the 160M at t=8,
 where one run of the three read 178.8 against a 170.5 median.
 
-Two things fall out. The default width of 10 costs the 160M model 20% against its optimum of
-4 and TinyLlama 36% against its optimum of 8. And the two optima are 2x apart on the same
-machine, which is the task-22 caveat made concrete: the optimum moves with model size, not
+The default width of 10 costs the 160M model 20% against its optimum of
+4 and TinyLlama 36% against its optimum of 8. The two optima are also 2x apart on the
+same machine, which is the task-22 caveat made concrete: the optimum moves with model size, not
 with core count, so no single constant serves both. The old engine hit the same wall from
 the other side, where its first TinyLlama sweep peaked at 32 while the 162M model peaked at
 16.
@@ -150,7 +150,7 @@ The cliff at t=10 has an obvious suspect. This is an M1 Pro, 8 performance cores
 efficiency cores, and rayon splits a band evenly across whatever width it is given. Two
 bands land on cores several times slower than the other eight, and every layer waits for
 them. I did not confirm that with per-core timings, so treat it as the likeliest reading of
-a 37% drop between t=8 and t=10 rather than as a measured cause.
+a 36% drop between t=8 and t=10 rather than as a measured cause.
 
 Nothing in the engine acts on this. The cap stays 16 and the default stays "all cores",
 because a constant fitted to one laptop is exactly the failure the 16 exists to avoid.
