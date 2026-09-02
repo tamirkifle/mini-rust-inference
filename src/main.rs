@@ -8,8 +8,9 @@ use inferrs::sampling::Sampler;
 use inferrs::session::Session;
 use inferrs::tokenizer::Tokenizer;
 
-/// Same default the old engine used; `Model::new` clamps it to the file's own
-/// context length.
+/// Default KV-cache capacity. `Model::new` clamps whatever it is given down to
+/// the file's own context length, so an oversized `--max-seq-len` is not an
+/// error here the way it was in the old CLI.
 const MAX_SEQ: usize = 2048;
 
 const USAGE: &str = "\
@@ -103,6 +104,7 @@ fn generate(args: &[String]) -> gguf::Result<()> {
         return Err(Error::BadConfig("generate wants a model path and --prompt"));
     };
     let steps = number(args, &["-n", "--max-tokens"], 16, "-n wants a token count")?;
+    let max_seq = number(args, &["--max-seq-len"], MAX_SEQ, "--max-seq-len wants a length")?;
 
     let loading = Instant::now();
     let (map, _, meta, table) = open(path)?;
@@ -111,7 +113,7 @@ fn generate(args: &[String]) -> gguf::Result<()> {
     if flag(args, &["--weights"]) == Some("f32") {
         weights.dequantize();
     }
-    let model = Model::new(weights, MAX_SEQ);
+    let model = Model::new(weights, max_seq);
     let mut session = Session::new(model, tok, sampler(args)?);
     let load = loading.elapsed();
 
