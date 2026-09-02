@@ -7,7 +7,7 @@
 # Every path is an override with a repo-relative default, so the harness works
 # from a fresh clone:
 #
-#   LLM_BIN     the engine binary          default <repo>/target/release/llm
+#   LLM_BIN     the engine binary          default $CARGO_TARGET_DIR/release/inferrs
 #   MODELS      directory of GGUF files    default <repo>/models
 #   OUT_DIR     where reports are written  default <repo>/bench/results
 #   WATCHDOG    memory guard               default <harness>/watchdog.sh
@@ -16,7 +16,7 @@
 HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(dirname "$(dirname "$HARNESS")")
 
-LLM_BIN=${LLM_BIN:-$ROOT/target/release/llm}
+LLM_BIN=${LLM_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/release/inferrs}
 MODELS=${MODELS:-$ROOT/models}
 OUT_DIR=${OUT_DIR:-$ROOT/bench/results}
 WATCHDOG=${WATCHDOG:-$HARNESS/watchdog.sh}
