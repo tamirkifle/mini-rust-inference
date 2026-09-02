@@ -1,7 +1,11 @@
 //! One prompt in, tokens out: prefill once, then decode until `-n` or EOS.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use crate::model::Model;
+use crate::sampling::Sampler;
+use crate::tokenizer::Tokenizer;
 
 /// Wall clock for one `Session::generate`, in the two halves that behave
 /// differently.
@@ -83,6 +87,83 @@ pub fn peak_rss() -> u64 {
         maxrss
     } else {
         maxrss * 1024
+    }
+}
+
+/// A model, its tokenizer, its sampler, and how far the KV cache is filled.
+///
+/// The rope table and the cache live in `Model` and are built once, when it is
+/// loaded. A session is the per-sequence state on top of them.
+pub struct Session<'a> {
+    model: Model<'a>,
+    tok: Tokenizer,
+    sampler: Sampler,
+    pos: usize,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(model: Model<'a>, tok: Tokenizer, sampler: Sampler) -> Self {
+        Self {
+            model,
+            tok,
+            sampler,
+            pos: 0,
+        }
+    }
+
+    pub fn tokenizer(&self) -> &Tokenizer {
+        &self.tok
+    }
+
+    /// Prefill `prompt` from position zero, then decode at most `steps` tokens.
+    ///
+    /// `on_step` sees every sampled token with the logits row it came from:
+    /// that is what `--dump-logits` writes, and how a caller streams output.
+    /// The returned ids stop short of EOS, but the callback still sees it.
+    pub fn generate(
+        &mut self,
+        prompt: &str,
+        steps: usize,
+        on_step: &mut dyn FnMut(u32, &[f32]),
+    ) -> (Vec<u32>, Stats) {
+        let ids = self.tok.encode(prompt, true);
+        let mut stats = Stats {
+            prompt_tokens: ids.len(),
+            ..Stats::default()
+        };
+
+        let start = Instant::now();
+        let mut logits = self.model.forward(&ids, 0).to_vec();
+        stats.prefill = start.elapsed();
+        self.pos = ids.len();
+
+        let start = Instant::now();
+        let mut out: Vec<u32> = Vec::with_capacity(steps);
+        for step in 0..steps {
+            if step > 0 {
+                // Prefill left the cache holding 0..prompt_len, so the token
+                // sampled last step is the input at `pos` and at no other.
+                let prev = &out[step - 1..step];
+                logits = self.model.forward(prev, self.pos).to_vec();
+                self.pos += 1;
+            }
+            let next = self.sampler.pick(&logits);
+            on_step(next, &logits);
+            if next == self.tok.eos {
+                stats.stopped_at_eos = true;
+                break;
+            }
+            out.push(next);
+            // The next `forward` writes at `pos`, so it needs a row free.
+            if self.pos >= self.model.max_seq() {
+                break;
+            }
+        }
+        stats.decode = start.elapsed();
+        stats.decoded = out.len();
+        stats.context = self.pos;
+        stats.peak_rss = peak_rss();
+        (out, stats)
     }
 }
 
