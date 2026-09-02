@@ -4,6 +4,10 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::process::Command;
+use std::time::Duration;
+
+use crate::session::Session;
+use crate::tokenizer::Tokenizer;
 
 /// Host facts, with `None` wherever the platform will not say.
 ///
@@ -120,4 +124,90 @@ fn vm_stat_pages(text: &str, key: &str) -> Option<u64> {
 fn meminfo_bytes(text: &str, key: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with(&format!("{key}:")))?;
     Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? * 1024)
+}
+
+/// One row of the throughput table: the same prompt run `repeat` times, with
+/// prefill and decode rates kept per pass so the spread survives to the print.
+pub struct Point {
+    pub prompt_tokens: usize,
+    pub context: usize,
+    pub prefill: Vec<f64>,
+    pub decode: Vec<f64>,
+}
+
+pub struct Plan {
+    pub contexts: Vec<usize>,
+    pub steps: usize,
+    pub repeat: usize,
+}
+
+/// Repeated until it reaches the target length. Content does not matter to the
+/// timings — attention costs the same per position whatever the token is — but
+/// a real sentence keeps the sampled continuations from looking like a bug.
+const FILLER: &str = "The engine maps the model file once and reads every tensor straight out of \
+    those pages, so a longer prompt buys more attention work and not another copy of the weights.";
+
+/// Prefill a prompt of about `target` tokens, then decode `plan.steps` from
+/// there. Targets past the model's context are pulled back to it rather than
+/// dropped, so a 512-token model still reports three rows.
+pub fn measure(session: &mut Session<'_>, plan: &Plan) -> Vec<Point> {
+    let room = session.max_seq().saturating_sub(plan.steps + 1);
+    let mut targets: Vec<usize> = plan.contexts.iter().map(|&c| c.clamp(1, room)).collect();
+    targets.sort_unstable();
+    targets.dedup();
+
+    let mut points = Vec::new();
+    for target in targets {
+        let prompt = prompt_of(session.tokenizer(), target);
+        let mut point = Point {
+            prompt_tokens: 0,
+            context: 0,
+            prefill: Vec::new(),
+            decode: Vec::new(),
+        };
+        for _ in 0..plan.repeat {
+            let (_, stats) = session.generate(&prompt, plan.steps, &mut |_, _| {});
+            point.prompt_tokens = stats.prompt_tokens;
+            point.context = stats.context;
+            point.prefill.push(rate(stats.prompt_tokens, stats.prefill));
+            point.decode.push(rate(stats.decoded, stats.decode));
+        }
+        points.push(point);
+    }
+    points
+}
+
+fn rate(tokens: usize, d: Duration) -> f64 {
+    let secs = d.as_secs_f64();
+    if tokens == 0 || secs <= 0.0 {
+        0.0
+    } else {
+        tokens as f64 / secs
+    }
+}
+
+/// Binary search on word count for a prompt of at least `target` tokens. Every
+/// word encodes to one token or more, so twice the target bounds the search;
+/// growing a word at a time would cost hundreds of encodes for the long point.
+fn prompt_of(tok: &Tokenizer, target: usize) -> String {
+    let words: Vec<&str> = FILLER.split_whitespace().collect();
+    let build = |n: usize| -> String {
+        words
+            .iter()
+            .cycle()
+            .take(n)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let (mut lo, mut hi) = (1, 2 * target.max(1));
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if tok.encode(&build(mid), true).len() < target {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    build(lo)
 }
