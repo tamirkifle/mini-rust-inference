@@ -127,3 +127,84 @@ fn greedy_decode_matches_a_hand_rolled_loop() {
     assert_eq!(got, want);
     assert_eq!(stats.prompt_tokens, ids.len());
 }
+
+/// Greedy token IDs from `mini-rust-inference`, whose own IDs were checked
+/// against llama.cpp. Both engines run Q8_0 weights here, and these two prompts
+/// are ones where the two Q8_0 activation roundings do not flip a near-tie, so
+/// a diff means the arithmetic moved. `bench/harness/tokdiff.sh` runs the wider
+/// suite; see the token-ID section of `bench/FINDINGS.md` for the two prompts
+/// that do flip.
+const GOLDEN: [(&str, &str, &str); 2] = [
+    (
+        MODELS[0],
+        "Once upon a time, in a small village,",
+        "263 767 4257 2259 471 6345 29889 940 471 263 767 1058 10600 297 263 2319",
+    ),
+    (
+        MODELS[1],
+        PROMPT,
+        "3681 29889 13 13 29906 29889 350 29889 450 7483 310 9556",
+    ),
+];
+
+#[test]
+fn token_ids_match_the_old_engine() {
+    for (i, &(name, prompt, want)) in GOLDEN.iter().enumerate() {
+        if i > 0 && cfg!(debug_assertions) {
+            continue;
+        }
+        let Some(model) = path(name) else { continue };
+        let n = want.split(' ').count().to_string();
+        let args = ["generate", &model, "--prompt", prompt, "-n", &n];
+        let (ids, _) = run(&[&args[..], &["--token-ids"]].concat());
+        assert_eq!(ids.trim(), want, "{name}");
+    }
+}
+
+/// A cache that runs out mid-decode has to stop, not wrap around and overwrite
+/// position zero.
+#[test]
+fn max_seq_len_caps_the_context() {
+    let Some(model) = path(MODELS[0]) else { return };
+    let (_, stats) = run(&[
+        "generate",
+        &model,
+        "--prompt",
+        PROMPT,
+        "-n",
+        "64",
+        "--max-seq-len",
+        "20",
+        "--stats",
+    ]);
+    let r = report(&stats);
+    assert_eq!(r.prompt + r.decoded - 1, 20, "{stats}");
+    assert_eq!(r.context, 20, "{stats}");
+}
+
+/// `-t` and `--max-tokens` are the old CLI's spellings; the harness scripts use
+/// both, so an alias that silently falls back to a default is a wrong run that
+/// still exits zero.
+#[test]
+fn short_flags_alias_the_long_ones() {
+    let Some(model) = path(MODELS[0]) else { return };
+    let draw = |a: &str, b: &str, c: &str, d: &str| {
+        run(&[
+            "generate",
+            &model,
+            "--prompt",
+            PROMPT,
+            a,
+            b,
+            c,
+            d,
+            "--seed",
+            "3",
+            "--token-ids",
+        ])
+        .0
+    };
+    let long = draw("--max-tokens", "6", "--temp", "0.9");
+    assert_eq!(long, draw("-n", "6", "-t", "0.9"));
+    assert_ne!(long, draw("-n", "6", "-t", "0.0"));
+}
