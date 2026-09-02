@@ -73,6 +73,12 @@ Re-running the same two prompts with `--weights f32` on both arms gives identica
 32 tokens at 8.6e-7 relative L2, which is what separates a tie from a kernel bug: a wrong
 kernel would not disappear when the weights stop being quantized.
 
+That f32 arm is also the gate the `matmul_nt` lane split had to clear, since it is the only
+arm whose arithmetic changed. All eight 160M prompts, out to a 400-token decode and a
+388-token prefill, still produce byte-identical ID streams against the old engine with
+`--weights f32` on both sides: `bench/results/tokdiff.task25-f32.txt`. Reordering a
+reduction moved the logits by 1.0e-6 relative and did not move a single greedy token.
+
 The deep-context cases matter more than the count suggests. Two of them decode 200 and 400
 tokens and one prefills 388, so the KV-cache read path is exercised past the depth where an
 off-by-one in the position bookkeeping still produces fluent text.
