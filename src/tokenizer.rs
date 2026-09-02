@@ -161,7 +161,7 @@ impl Tokenizer {
     /// Appends one token's text: `▁` becomes a space, a `<0xHH>` token becomes
     /// that byte, and a control token contributes nothing. It appends bytes
     /// rather than chars because 0x80..=0xFF as a char would re-encode to two.
-    pub fn push_bytes(&self, id: u32, out: &mut Vec<u8>) {
+    fn push_bytes(&self, id: u32, out: &mut Vec<u8>) {
         let kind = self.kinds.get(id as usize).copied().unwrap_or(1);
         let Some(text) = self.token(id) else { return };
         if kind == CONTROL {
