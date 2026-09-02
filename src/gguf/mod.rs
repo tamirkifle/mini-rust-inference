@@ -23,14 +23,34 @@ pub enum Error {
     Io(std::io::Error),
     BadMagic([u8; 4]),
     UnsupportedVersion(u32),
-    Truncated { want: usize, have: usize },
+    Truncated {
+        want: usize,
+        have: usize,
+    },
     UnknownType(u32),
     NestedArray,
     NotUtf8,
     MissingKey(&'static str),
-    VocabMismatch { tokens: usize, scores: usize },
-    UnknownDtype { id: u32, tensor: String },
-    TensorRange { tensor: String, file_len: u64 },
+    VocabMismatch {
+        tokens: usize,
+        scores: usize,
+    },
+    UnknownDtype {
+        id: u32,
+        tensor: String,
+    },
+    TensorRange {
+        tensor: String,
+        file_len: u64,
+    },
+    NotLlama(String),
+    BadConfig(&'static str),
+    MissingTensor(String),
+    Shape {
+        tensor: String,
+        want: Vec<u64>,
+        got: Vec<u64>,
+    },
 }
 
 impl fmt::Display for Error {
@@ -59,6 +79,15 @@ impl fmt::Display for Error {
                 write!(
                     f,
                     "tensor {tensor} runs past the end of the {file_len}-byte file"
+                )
+            }
+            Error::NotLlama(arch) => write!(f, "architecture {arch} is not llama"),
+            Error::BadConfig(why) => write!(f, "{why}"),
+            Error::MissingTensor(name) => write!(f, "the model has no tensor {name}"),
+            Error::Shape { tensor, want, got } => {
+                write!(
+                    f,
+                    "tensor {tensor} is {got:?}, but the config wants {want:?}"
                 )
             }
         }
