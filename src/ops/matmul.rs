@@ -2,6 +2,37 @@
 
 use rayon::prelude::*;
 
+/// The number of independent accumulators one dot product is split across.
+///
+/// Eight is two NEON registers' worth, which is what it took to stop the
+/// reduction being latency-bound; see `bench/FINDINGS.md`.
+const LANES: usize = 8;
+
+/// `sum(x[p] * y[p])`, accumulated in `LANES` separate chains.
+///
+/// f32 addition is not associative, so a single accumulator forces one serial
+/// chain of `fadd`s and the compiler cannot legally split it. It vectorized the
+/// multiplies anyway and then unpacked them: `fmul.4s` followed by sixteen
+/// dependent scalar `fadd`s, one per element, at roughly 3 cycles each. Lane
+/// `l` here only ever depends on lane `l`, so the chains run concurrently and
+/// LLVM folds them into `fmla.4s`.
+fn dot(x: &[f32], y: &[f32]) -> f32 {
+    let mut acc = [0.0f32; LANES];
+    let (mut xs, mut ys) = (x.chunks_exact(LANES), y.chunks_exact(LANES));
+    for (xc, yc) in xs.by_ref().zip(ys.by_ref()) {
+        for l in 0..LANES {
+            acc[l] += xc[l] * yc[l];
+        }
+    }
+    let head: f32 = acc.iter().sum();
+    // Every k in the two models is a multiple of 8, but the file format does
+    // not promise it and the unit tests use k = 101 on purpose.
+    xs.remainder()
+        .iter()
+        .zip(ys.remainder())
+        .fold(head, |s, (&a, &b)| s + a * b)
+}
+
 /// `C = A @ Wᵀ` for `a` of `[m, k]` and `w` in GGUF's own `[n, k]` order, so
 /// `c[i, j]` is the dot of row `i` of `a` with row `j` of `w`. Dequantizing an
 /// F16 or F32 weight leaves it in that order; the transpose that would let a
@@ -24,7 +55,7 @@ pub fn matmul_nt(a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usi
     for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
         out.par_iter_mut()
             .zip(w.par_chunks_exact(k))
-            .for_each(|(o, wrow)| *o = row.iter().zip(wrow).map(|(x, y)| x * y).sum());
+            .for_each(|(o, wrow)| *o = dot(row, wrow));
     }
 }
 
