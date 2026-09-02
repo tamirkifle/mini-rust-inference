@@ -90,7 +90,10 @@ fn sysctl_u64(key: &str) -> Option<u64> {
 /// them. Those two plus purgeable are the pool a large run actually draws on,
 /// and are what `bench/harness/watchdog.sh` gated against.
 fn vm_stat_reclaimable() -> Option<u64> {
-    let out = stdout_of("vm_stat", &[])?;
+    reclaimable(&stdout_of("vm_stat", &[])?)
+}
+
+fn reclaimable(out: &str) -> Option<u64> {
     let page: u64 = out
         .split("page size of ")
         .nth(1)?
@@ -293,5 +296,46 @@ fn spread(xs: &[f64]) -> f64 {
         0.0
     } else {
         hi - lo
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `vm_stat` on this laptop, cut to the lines that are read. Both numbers
+    /// in it are load-bearing: 16 KiB pages are Apple silicon and 4 KiB is
+    /// everything else, and `Pages active` is the one class that is not free.
+    const VM_STAT: &str = "\
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               3000.
+Pages active:                           500000.
+Pages inactive:                           2000.
+Pages speculative:                         500.
+Pages wired down:                       200000.
+Pages purgeable:                           100.
+";
+
+    #[test]
+    fn vm_stat_adds_up_the_reclaimable_classes() {
+        let pages = 3000 + 2000 + 500 + 100;
+        assert_eq!(reclaimable(VM_STAT), Some(pages * 16384));
+        assert_eq!(reclaimable("no page size here"), None);
+    }
+
+    #[test]
+    fn meminfo_reads_kilobytes() {
+        let text = "MemTotal:       16117684 kB\nMemFree:          123456 kB\nMemAvailable:    8000000 kB\n";
+        assert_eq!(meminfo_bytes(text, "MemTotal"), Some(16_117_684 * 1024));
+        assert_eq!(meminfo_bytes(text, "MemAvailable"), Some(8_000_000 * 1024));
+        assert_eq!(meminfo_bytes(text, "Hugepagesize"), None);
+    }
+
+    #[test]
+    fn median_is_the_middle_pass_not_the_mean() {
+        assert_eq!(median(&[9.0, 1.0, 5.0]), 5.0);
+        assert_eq!(median(&[1.0, 3.0]), 2.0);
+        assert_eq!(spread(&[9.0, 1.0, 5.0]), 8.0);
+        assert_eq!(spread(&[]), 0.0);
     }
 }
