@@ -109,6 +109,12 @@ impl<'a> Session<'a> {
         &self.tok
     }
 
+    /// Clamped to the file's own context, so a caller sizing a prompt against
+    /// it cannot ask `forward` for a position the cache has no row for.
+    pub fn max_seq(&self) -> usize {
+        self.model.max_seq()
+    }
+
     /// Prefill `prompt` from position zero, then decode at most `steps` tokens.
     /// `on_step` sees every sampled token with the logits row it came from, so
     /// `--dump-logits` and streaming share one loop. The returned ids stop short
