@@ -6,7 +6,6 @@ use super::{f16_to_f32, DType, Error, Result, TensorInfo};
 const Q8_ELEMS: usize = 32;
 const Q8_BYTES: usize = 34;
 
-/// The tensor's own bytes inside the mapping it was parsed from.
 pub fn tensor_bytes<'a>(info: &TensorInfo, map: &'a [u8]) -> Result<&'a [u8]> {
     let start = info.offset as usize;
     let end = start + info.byte_len() as usize;
@@ -25,9 +24,9 @@ pub fn dequantize(info: &TensorInfo, map: &[u8]) -> Result<Vec<f32>> {
     Ok(out)
 }
 
-/// `src` must hold exactly `out.len()` elements of `dtype`, which for Q8_0 means
-/// a whole number of blocks. Anything shorter leaves the tail of `out` untouched
-/// rather than panicking, so the debug assertion is what catches a bad slice.
+/// `src` must hold exactly `out.len()` elements of `dtype`. A short `src` leaves
+/// the tail of `out` untouched rather than panicking, so the assertion below is
+/// what catches a bad slice.
 pub fn dequantize_into(dtype: DType, src: &[u8], out: &mut [f32]) {
     debug_assert_eq!(src.len() as u64, dtype.byte_len(out.len() as u64));
     match dtype {
