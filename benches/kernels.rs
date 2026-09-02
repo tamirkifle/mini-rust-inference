@@ -47,8 +47,8 @@ fn blocked(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
     }
 }
 
-/// One warmup pass, then `reps` timed ones. The warmup matters most for the
-/// rayon rungs, which otherwise pay thread-pool startup inside the first sample.
+/// The warmup pass is there so the rayon rungs do not charge thread-pool
+/// startup to their first sample.
 fn time(reps: usize, mut run: impl FnMut()) -> Vec<Duration> {
     run();
     let mut out: Vec<Duration> = (0..reps)
@@ -116,7 +116,7 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
         once.then_some(w.len() as f64),
     );
 
-    println!("\n[{m}, {k}] x [{k}, {n}]   {} reps", reps);
+    println!("\n[{m}, {k}] x [{k}, {n}]   {reps} reps");
     report("naive stride-1", reps, flops, dense, || {
         naive(&a, &b, &mut c, k, n)
     });
@@ -134,8 +134,7 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     });
 }
 
-/// The ladder is only a comparison if every rung computes the same product.
-/// This is what `cargo test` gets instead of timings.
+/// A ladder is only a comparison if every rung computes the same product.
 fn smoke() {
     let (m, k, n) = (5, 256, 192);
     let (a, b) = (noise(m * k, 7), noise(k * n, 31));
@@ -165,8 +164,7 @@ fn smoke() {
             mag += r * r;
         }
     }
-    // Only the activation is quantized here, and 8 bits over uniform noise puts
-    // the floor near 4e-3.
+    // Only the activation is quantized, and 8 bits of it floors this near 4e-3.
     let rel = (err / mag).sqrt();
     assert!(
         rel < 1e-2,
