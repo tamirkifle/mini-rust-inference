@@ -10,8 +10,7 @@ use crate::tokenizer::Tokenizer;
 /// Wall clock for one `Session::generate`, split into its two halves.
 #[derive(Default)]
 pub struct Stats {
-    /// Mapping the file and binding the weights. Filled in by the caller,
-    /// which is the only place that can see the load happen.
+    /// Filled in by the caller: nothing here can see the load happen.
     pub load: Duration,
     pub prompt_tokens: usize,
     pub prefill: Duration,
@@ -85,7 +84,6 @@ pub fn peak_rss() -> u64 {
 }
 
 /// A model, its tokenizer, its sampler, and how far the KV cache is filled.
-/// The rope table and the cache belong to `Model` and are built once at load.
 pub struct Session<'a> {
     model: Model<'a>,
     tok: Tokenizer,
@@ -108,10 +106,9 @@ impl<'a> Session<'a> {
     }
 
     /// Prefill `prompt` from position zero, then decode at most `steps` tokens.
-    ///
     /// `on_step` sees every sampled token with the logits row it came from, so
-    /// that `--dump-logits` and streaming share one loop. The returned ids stop
-    /// short of EOS; the callback still sees it.
+    /// `--dump-logits` and streaming share one loop. The returned ids stop short
+    /// of EOS; the callback still sees it.
     pub fn generate(
         &mut self,
         prompt: &str,
