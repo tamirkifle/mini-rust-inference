@@ -77,3 +77,32 @@ fn logits_track_the_old_engine() {
     }
     eprintln!("checked {seen} of {} models", EXPECTED.len());
 }
+
+/// The format `bench/harness/logitcmp.py` splits on: one line per step, the
+/// step's token id, then one field per vocabulary entry.
+#[test]
+fn dump_logits_writes_one_line_per_step() {
+    let (name, argmax, _) = EXPECTED[0];
+    let model = format!("models/{name}");
+    if !std::path::Path::new(&model).exists() {
+        return;
+    }
+    let out = std::env::temp_dir().join("inferrs-dump-logits.txt");
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_inferrs"))
+        .args(["generate", &model, "--prompt", PROMPT, "-n", "2"])
+        .arg("--dump-logits")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let dumped = std::fs::read_to_string(&out).unwrap();
+    let lines: Vec<&str> = dumped.lines().collect();
+    assert_eq!(lines.len(), 2, "one line per decoded token");
+    for line in &lines {
+        let fields: Vec<&str> = line.split(' ').collect();
+        assert_eq!(fields.len(), 32_001, "token id plus one logit per token");
+        assert!(fields[1..].iter().all(|f| f.parse::<f32>().is_ok()));
+    }
+    assert_eq!(lines[0].split(' ').next().unwrap(), argmax.to_string());
+}
