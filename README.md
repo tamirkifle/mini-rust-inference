@@ -2,7 +2,7 @@
 
 Llama inference on CPU, in Rust, reading unmodified llama.cpp GGUF files. No torch, no
 ggml, no BLAS: the dependency list is `memmap2` for the file and `rayon` for the thread
-pool, and `Cargo.toml` has nothing else in it. 1,925 lines of code.
+pool, and `Cargo.toml` has nothing else in it. 1,795 lines of code.
 
 ```
 $ inferrs generate models/Llama-160M-Chat-v1.Q8_0.gguf \
@@ -36,6 +36,10 @@ repetition is the 160M model, not the engine.
   is no vocab file to ship or to get out of sync.
 - `src/session.rs` and `src/sampling.rs`, 213 lines. The decode loop that carries the KV
   cache between steps, plus greedy, temperature, top-k and top-p.
+- `src/main.rs`, `src/threads.rs` and `src/lib.rs`, 229 lines. Argument parsing and the two
+  subcommands, plus the capped rayon pool that decode runs in.
+
+Those seven numbers are the whole crate, and they add up to the 1,795 above.
 
 ## Why I built it
 
@@ -170,7 +174,7 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Rust 1.85, no build script, no features. 105 tests, of which the ones needing a GGUF skip
+Rust 1.85, no build script, no features. 98 tests, of which the ones needing a GGUF skip
 themselves when `models/` is absent, which is what CI does on ubuntu and macos-14. The model
 files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
 TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
