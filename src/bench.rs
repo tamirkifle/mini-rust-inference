@@ -211,3 +211,87 @@ fn prompt_of(tok: &Tokenizer, target: usize) -> String {
     }
     build(lo)
 }
+
+pub struct Report {
+    pub model: String,
+    /// Metadata parse and weight binding only. The pages themselves fault in
+    /// during the first prefill, which is why the first point of a run reads
+    /// slower than the same point measured second.
+    pub load: Duration,
+    pub threads: usize,
+    pub steps: usize,
+    pub repeat: usize,
+    pub points: Vec<Point>,
+    pub peak_rss: u64,
+}
+
+impl Report {
+    fn header(&self) -> String {
+        let mut s = format!("  {:>7}  {:>13}", "prompt", "prefill tok/s");
+        if self.repeat > 1 {
+            s.push_str(&format!("  {:>7}", "spread"));
+        }
+        s.push_str(&format!("  {:>9}  {:>12}", "context", "decode tok/s"));
+        if self.repeat > 1 {
+            s.push_str(&format!("  {:>7}", "spread"));
+        }
+        s
+    }
+
+    fn row(&self, p: &Point) -> String {
+        let mut s = format!("  {:>7}  {:>13.1}", p.prompt_tokens, median(&p.prefill));
+        if self.repeat > 1 {
+            s.push_str(&format!("  {:>7.1}", spread(&p.prefill)));
+        }
+        s.push_str(&format!("  {:>9}  {:>12.1}", p.context, median(&p.decode)));
+        if self.repeat > 1 {
+            s.push_str(&format!("  {:>7.1}", spread(&p.decode)));
+        }
+        s
+    }
+}
+
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "model   {}", self.model)?;
+        writeln!(f, "  load    {:.2}s", self.load.as_secs_f64())?;
+        writeln!(f, "  decode  {} threads", self.threads)?;
+        writeln!(f)?;
+        let passes = if self.repeat > 1 {
+            format!("median of {} passes, spread is max - min", self.repeat)
+        } else {
+            "one pass".into()
+        };
+        writeln!(
+            f,
+            "throughput  {} decode steps per row, {passes}",
+            self.steps
+        )?;
+        writeln!(f, "{}", self.header())?;
+        for p in &self.points {
+            writeln!(f, "{}", self.row(p))?;
+        }
+        writeln!(f)?;
+        write!(f, "peak rss  {:.1} MB", self.peak_rss as f64 / 1e6)
+    }
+}
+
+fn median(xs: &[f64]) -> f64 {
+    let mut v = xs.to_vec();
+    v.sort_by(f64::total_cmp);
+    match v.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => v[n / 2],
+        n => (v[n / 2 - 1] + v[n / 2]) / 2.0,
+    }
+}
+
+fn spread(xs: &[f64]) -> f64 {
+    let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if xs.is_empty() {
+        0.0
+    } else {
+        hi - lo
+    }
+}
