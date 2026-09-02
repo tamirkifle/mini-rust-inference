@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::model::Model;
 use crate::sampling::Sampler;
+use crate::threads;
 use crate::tokenizer::Tokenizer;
 
 /// Wall clock for one `Session::generate`, split into its two halves.
@@ -19,6 +20,8 @@ pub struct Stats {
     /// Tokens in the KV cache when the run stopped.
     pub context: usize,
     pub stopped_at_eos: bool,
+    /// Width of the pool decode actually ran in, capped or not.
+    pub threads: usize,
     pub peak_rss: u64,
 }
 
@@ -49,11 +52,12 @@ impl fmt::Display for Stats {
         )?;
         writeln!(
             f,
-            "decode   {} tokens in {:.2}s ({:.1} tok/s) at context {}",
+            "decode   {} tokens in {:.2}s ({:.1} tok/s) at context {} on {} threads",
             self.decoded,
             self.decode.as_secs_f64(),
             rate(self.decoded, self.decode),
             self.context,
+            self.threads,
         )?;
         write!(f, "peak rss {:.1} MB", self.peak_rss as f64 / 1e6)
     }
@@ -133,7 +137,9 @@ impl<'a> Session<'a> {
                 // Prefill left the cache holding 0..prompt_len, so the token
                 // sampled last step is the input at `pos` and at no other.
                 let prev = &out[step - 1..step];
-                logits = self.model.forward(prev, self.pos).to_vec();
+                let model = &mut self.model;
+                let pos = self.pos;
+                logits = threads::with_decode_pool(|| model.forward(prev, pos).to_vec());
                 self.pos += 1;
             }
             let next = self.sampler.pick(&logits);
@@ -152,6 +158,7 @@ impl<'a> Session<'a> {
         stats.decoded = out.len();
         stats.context = self.pos;
         stats.peak_rss = peak_rss();
+        stats.threads = threads::decode_threads();
         (out, stats)
     }
 }
