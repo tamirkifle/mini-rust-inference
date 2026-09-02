@@ -48,7 +48,23 @@ fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
         meta.u32(&format!("{arch}.block_count")).unwrap_or(0)
     );
 
-    let _ = offsets;
+    println!("\nTensors ({} total):", table.len());
+    println!("{:<60} {:>12}  Dtype", "Name", "Shape");
+    println!("{}", "-".repeat(90));
+
+    // The table is in file order, which is neither alphabetical nor by layer.
+    let mut rows: Vec<_> = table.iter().collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    for t in rows {
+        let dims: Vec<String> = t.dims.iter().map(u64::to_string).collect();
+        let off = if offsets {
+            format!("  {}", t.offset)
+        } else {
+            String::new()
+        };
+        let shape = format!("[{}]", dims.join(", "));
+        println!("{:<60} {shape:>12}  {}{off}", t.name, t.dtype.name());
+    }
     Ok(())
 }
 
