@@ -124,4 +124,39 @@ mod tests {
         let err = check(1, 768, 2000);
         assert!(err < 1e-5, "relative error {err}");
     }
+
+    #[test]
+    fn hand_computed_product_pins_the_operand_order() {
+        // Independent of naive(): swapped operands, or b read column-major,
+        // both give a 2x2 that is not this one.
+        let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let b = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+        let mut c = [0.0; 4];
+        matmul(&a, &b, &mut c, 2, 3, 2);
+        assert_eq!(c, [58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn empty_dimensions_write_zeros_without_indexing_anything() {
+        let mut c = [f32::NAN; 6];
+        matmul(&[], &[], &mut c, 2, 0, 3);
+        assert_eq!(c, [0.0; 6], "a sum over no terms is zero, not NaN");
+        matmul(&[], &[0.0; 12], &mut [], 0, 4, 3);
+        matmul(&[0.0; 12], &[], &mut [], 3, 4, 0);
+    }
+
+    /// Tiling along k splits the chain of adds into runs of 64 but never
+    /// reorders it, so every element still comes out as the same ascending-p
+    /// mul-then-add sequence naive() computes. That is what lets task 12 gate a
+    /// kernel change on token IDs instead of a logit bound; if a compiler ever
+    /// contracts one of these loops to fmla and not the other, this is where it
+    /// shows up.
+    #[test]
+    fn the_tiled_sum_is_bit_identical_to_the_naive_one() {
+        let (m, k, n) = (70, 101, 37);
+        let (a, b) = (noise(m * k, 7), noise(k * n, 31));
+        let mut c = vec![0.0; m * n];
+        matmul(&a, &b, &mut c, m, k, n);
+        assert_eq!(c, naive(&a, &b, m, k, n));
+    }
 }
