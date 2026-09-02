@@ -4,8 +4,9 @@ use rayon::prelude::*;
 
 /// The number of independent accumulators one dot product is split across.
 ///
-/// Eight is enough NEON lanes to cover the add latency; `bench/FINDINGS.md`
-/// has what it bought and how that was measured.
+/// Eight covers the ~2.6-cycle `fadd` latency measured below without asking
+/// for more vector registers than aarch64 will keep live. `cargo bench --bench
+/// kernels` times this rung against a one-accumulator dot product.
 const LANES: usize = 8;
 
 /// `sum(x[p] * y[p])`, accumulated in `LANES` separate chains.
