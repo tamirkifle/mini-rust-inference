@@ -64,37 +64,46 @@ mod tests {
     use super::*;
     use crate::testutil::noise;
 
-    /// `c[i,j] = sum_p a[i,p] * w[j,p]`, accumulated in that order.
-    fn naive(a: &[f32], w: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
-        let mut c = vec![0.0; m * n];
+    /// `c[i,j] = sum_p a[i,p] * w[j,p]` accumulated in that order, alongside
+    /// `sum_p |a[i,p] * w[j,p]|`, which is the quantity the bound below scales.
+    fn naive(a: &[f32], w: &[f32], m: usize, k: usize, n: usize) -> (Vec<f32>, Vec<f32>) {
+        let (mut c, mut mag) = (vec![0.0; m * n], vec![0.0; m * n]);
         for i in 0..m {
             for j in 0..n {
-                let mut acc = 0.0;
+                let (mut acc, mut abs) = (0.0f32, 0.0f32);
                 for p in 0..k {
-                    acc += a[i * k + p] * w[j * k + p];
+                    let t = a[i * k + p] * w[j * k + p];
+                    acc += t;
+                    abs += t.abs();
                 }
                 c[i * n + j] = acc;
+                mag[i * n + j] = abs;
             }
         }
-        c
+        (c, mag)
     }
 
-    /// Per-element relative error is noise wherever a dot product of signed
-    /// inputs lands near zero, so scale by the largest reference value instead.
-    fn rel_err(got: &[f32], want: &[f32]) -> f32 {
-        let scale = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        let worst = got
-            .iter()
-            .zip(want)
-            .fold(0.0f32, |m, (&g, &w)| m.max((g - w).abs()));
-        worst / scale.max(f32::MIN_POSITIVE)
-    }
-
-    fn check(m: usize, k: usize, n: usize) -> f32 {
+    /// Worst disagreement with the oracle, as a fraction of what rounding alone
+    /// can produce. Below 1 the two kernels differ by no more than f32 says
+    /// they may; above 1 something other than summation order moved.
+    ///
+    /// Recursive summation of k products has error at most `g(k) * sum|x_p y_p|`
+    /// with `g(k) = k*u / (1 - k*u)` and `u = 2^-24`, the f32 unit roundoff
+    /// (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed, §3.1).
+    /// Splitting the sum into LANES chains of k/LANES lowers that constant to
+    /// `g(k/LANES + LANES - 1)`, so `g(k)` covers both kernels. Each carries its
+    /// own error against the exact product, so their difference is at most
+    /// `2*g(k)`, and `2*g(k) < 2*k*u = k * f32::EPSILON` while `k*u` stays small.
+    fn slack(m: usize, k: usize, n: usize) -> f32 {
         let (a, w) = (noise(m * k, 7), noise(n * k, 31));
         let mut c = vec![f32::NAN; m * n];
         matmul_nt(&a, &w, &mut c, m, k, n);
-        rel_err(&c, &naive(&a, &w, m, k, n))
+        let (want, mag) = naive(&a, &w, m, k, n);
+        let bound = k as f32 * f32::EPSILON;
+        (0..m * n).fold(0.0f32, |worst, i| {
+            let allowed = bound * mag[i].max(f32::MIN_POSITIVE);
+            worst.max((c[i] - want[i]).abs() / allowed)
+        })
     }
 
     /// The 2x2 is asymmetric in both indices, so reading `w` column-major or
@@ -111,15 +120,27 @@ mod tests {
     #[test]
     fn shapes_rayon_has_to_split_unevenly() {
         for (m, k, n) in [(70, 101, 37), (65, 1, 65), (5, 96, 40), (3, 300, 8)] {
-            let err = check(m, k, n);
-            assert!(err < 1e-5, "{m}x{k}x{n}: relative error {err}");
+            let s = slack(m, k, n);
+            assert!(s < 1.0, "{m}x{k}x{n}: {s:.3} of the rounding bound");
         }
     }
 
     #[test]
     fn decode_shape_is_one_row_against_a_whole_weight() {
-        let err = check(1, 768, 2000);
-        assert!(err < 1e-5, "relative error {err}");
+        let s = slack(1, 768, 2000);
+        assert!(s < 1.0, "{s:.3} of the rounding bound");
+    }
+
+    /// k = 11 is one whole lane group plus a three-element tail. Distinct powers
+    /// of two sum exactly in any order, so a tail that drops an element or
+    /// counts it twice shows up as a wrong integer and not as rounding.
+    #[test]
+    fn the_tail_past_the_last_lane_group_is_summed_exactly() {
+        let k = 11;
+        let a: Vec<f32> = (0..k).map(|p| (1u32 << p) as f32).collect();
+        let mut c = [0.0];
+        matmul_nt(&a, &vec![1.0; k], &mut c, 1, k, 1);
+        assert_eq!(c[0], ((1u32 << k) - 1) as f32);
     }
 
     #[test]
@@ -131,15 +152,22 @@ mod tests {
         matmul_nt(&[0.0; 12], &[], &mut [], 3, 4, 0);
     }
 
-    /// Rayon splits output rows, never the chain of adds inside one, so the
-    /// result does not move with thread count and a kernel change can be gated
-    /// on token IDs instead of on a logit bound.
+    /// Rayon splits output rows, never the lanes inside one, so a dot product
+    /// sums in the same order however many threads take the row. `tokdiff.sh`
+    /// gates on raw token IDs, and that gate is only meaningful while this is
+    /// true.
     #[test]
-    fn the_threaded_sum_is_bit_identical_to_the_naive_one() {
+    fn the_result_does_not_move_with_thread_count() {
         let (m, k, n) = (70, 101, 37);
         let (a, w) = (noise(m * k, 7), noise(n * k, 31));
-        let mut c = vec![0.0; m * n];
-        matmul_nt(&a, &w, &mut c, m, k, n);
-        assert_eq!(c, naive(&a, &w, m, k, n));
+        let mut out = [vec![0.0; m * n], vec![0.0; m * n]];
+        for (threads, c) in [1, 8].iter().zip(out.iter_mut()) {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(*threads)
+                .build()
+                .unwrap()
+                .install(|| matmul_nt(&a, &w, c, m, k, n));
+        }
+        assert_eq!(out[0], out[1]);
     }
 }
