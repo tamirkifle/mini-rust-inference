@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use inferrs::bench::{self, Machine, Plan, Report};
+use inferrs::compare;
 use inferrs::gguf::{self, Cursor, Error, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::{Model, Weights};
 use inferrs::sampling::Sampler;
@@ -22,7 +23,9 @@ usage: inferrs <model.gguf> --tensors [--offsets]
                         [--weights q8|f32] [--max-seq-len <n>] [--token-ids]
                         [--dump-logits <path>]
        inferrs bench <model.gguf> [--repeat <n>] [-n <tokens>]
-                     [--contexts <n,n,n>] [--weights q8|f32] [--max-seq-len <n>]";
+                     [--contexts <n,n,n>] [--weights q8|f32] [--max-seq-len <n>]
+       inferrs compare <model.gguf> --ref <llama.cpp binary> [-n <tokens>]
+                       [--weights q8|f32] [--max-seq-len <n>]";
 
 /// Contexts the sweep visits by default. Short enough to be quick, long enough
 /// that the O(context) falloff in attention is visible between the rows.
@@ -33,6 +36,7 @@ fn main() -> ExitCode {
     let head = args.first().map(String::as_str);
     let result = match head {
         Some("bench") => bench(&args[1..]),
+        Some("compare") => compare(&args[1..]),
         Some("generate") => generate(&args[1..]).map_err(|e| e.to_string()),
         Some(path) if !path.starts_with('-') && args.iter().any(|a| a == "--tensors") => {
             tensors(path, args.iter().any(|a| a == "--offsets")).map_err(|e| e.to_string())
@@ -229,6 +233,57 @@ fn bench(args: &[String]) -> Result<(), String> {
             repeat: plan.repeat,
             points,
             peak_rss: peak_rss(),
+        }
+    );
+    Ok(())
+}
+
+/// Agreement with llama.cpp on the same model file, same prompts, both greedy.
+fn compare(args: &[String]) -> Result<(), String> {
+    let Some(path) = args.first().filter(|a| !a.starts_with('-')) else {
+        return Err("compare wants a model file and --ref <llama.cpp binary>".into());
+    };
+    let Some(bin) = flag(args, &["--ref"]) else {
+        return Err(format!("{path}: compare wants --ref <llama.cpp binary>"));
+    };
+    let flat = |e: Error| e.to_string();
+    let reference = compare::Reference {
+        bin,
+        model: path,
+        steps: number(args, &["-n", "--max-tokens"], 24, "-n wants a token count").map_err(flat)?,
+    };
+    let max_seq = number(
+        args,
+        &["--max-seq-len"],
+        MAX_SEQ,
+        "--max-seq-len wants a length",
+    )
+    .map_err(flat)?;
+    reference.probe()?;
+
+    let named = |e: Error| format!("{path}: {e}");
+    let map = Mapping::open(path).map_err(named)?;
+    let mut session = session(&map, args, max_seq, Sampler::greedy()).map_err(named)?;
+    let rows = compare::rows(&mut session, &reference);
+    // A binary that spawns but completes nothing is as unusable as a missing
+    // one, and a table of four identical failures says so worse than one line.
+    let failed: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r.reference.as_ref().err().map(String::as_str))
+        .collect();
+    if failed.len() == rows.len() {
+        return Err(format!(
+            "{bin}: {}",
+            failed.first().unwrap_or(&"no prompts")
+        ));
+    }
+    println!(
+        "{}",
+        compare::Report {
+            model: path.rsplit('/').next().unwrap_or(path).to_string(),
+            bin,
+            steps: reference.steps,
+            rows,
         }
     );
     Ok(())
