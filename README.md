@@ -60,8 +60,9 @@ came out worse than expected.
 One machine for all of it: MacBookPro18,3, M1 Pro, 8 performance cores plus 2 efficiency,
 16 GiB, macOS, aarch64. Every figure is a median of three separate process invocations.
 
-Decode throughput against context length, tok/s. Idle 91.9% to 95.4% during these runs, and
-min and max were within 1.5% of the median at every point.
+Decode throughput against context length, tok/s. Idle 91.9% to 95.4% during these runs. Min
+and max sit within 1.25% of the median at every point but TinyLlama at ctx 200, where one of
+the three runs came in 1.7% high.
 
 | model | weights | ctx 37 | ctx 200 | ctx 400 | ctx 800 | falloff |
 |---|---|---:|---:|---:|---:|---:|
