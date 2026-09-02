@@ -37,6 +37,13 @@ impl DType {
             DType::Q8_0 => (32, 34),
         }
     }
+
+    /// ggml only writes a quantized tensor when the block axis divides evenly,
+    /// so the division here can never drop a partial block.
+    pub fn byte_len(self, elems: u64) -> u64 {
+        let (per_block, bytes) = self.block();
+        elems / per_block * bytes
+    }
 }
 
 /// One row of the table. `offset` is absolute rather than relative to the data
@@ -55,12 +62,9 @@ impl TensorInfo {
     }
 
     /// GGUF writes dimensions fastest-varying first, so `dims[0]` is the input
-    /// width of a weight matrix and the axis quantization blocks run along. ggml
-    /// only writes a quantized tensor when `dims[0]` is a whole number of blocks,
-    /// which is why the division below can never drop a partial one.
+    /// width of a weight matrix and the axis quantization blocks run along.
     pub fn byte_len(&self) -> u64 {
-        let (per_block, bytes) = self.dtype.block();
-        self.elems() / per_block * bytes
+        self.dtype.byte_len(self.elems())
     }
 }
 
