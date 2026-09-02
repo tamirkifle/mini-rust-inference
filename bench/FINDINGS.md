@@ -124,8 +124,16 @@ throughput past that. It is not a tuned value and it cannot bind on this 10-core
 decode here runs on all 10. That turns out to be the wrong width for both models.
 
 Widths 1, 2, 4, 6, 8 and 10 forced through `INFERRS_DECODE_THREADS`, three invocations each,
-widths and models alternated per run. n=195, context 200.
-Transcript: `bench/results/threads.task23.txt`.
+widths and models alternated per run rather than swept one width at a time. n=195, context
+200. Transcript: `bench/results/threads.task23.txt`.
+
+```
+for t in 1 2 4 6 8 10; do
+  INFERRS_DECODE_THREADS=$t "${CARGO_TARGET_DIR:-target}"/release/inferrs generate \
+    models/Llama-160M-Chat-v1.Q8_0.gguf --prompt "The capital of France is" \
+    -n 195 --max-seq-len 512 --stats 2>&1 | grep '^decode'
+done
+```
 
 | threads | Llama-160M | TinyLlama-1.1B |
 |---:|---:|---:|
@@ -162,8 +170,7 @@ because a constant fitted to one laptop is exactly the failure the 16 exists to 
 invocations, medians below, full transcript in `bench/results/kernels.task23.txt`.
 
 ```
-cargo build --release --bench kernels
-"${CARGO_TARGET_DIR:-target}"/release/deps/kernels-*
+cargo bench --bench kernels
 ```
 
 `[1024, 1024] x [1024, 1024]`, 5 reps:
