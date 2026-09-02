@@ -31,6 +31,7 @@ pub fn matmul_nt(a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::noise;
 
     /// `c[i,j] = sum_p a[i,p] * w[j,p]`, accumulated in that order.
     fn naive(a: &[f32], w: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
@@ -45,16 +46,6 @@ mod tests {
             }
         }
         c
-    }
-
-    fn noise(len: usize, seed: u32) -> Vec<f32> {
-        let mut s = seed | 1;
-        (0..len)
-            .map(|_| {
-                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-            })
-            .collect()
     }
 
     /// Per-element relative error is noise wherever a dot product of signed

@@ -58,6 +58,7 @@ fn axpy(acc: &mut [f32], x: &[f32], s: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::noise;
 
     /// Full attention as the formula reads: every score materialised, future
     /// ones set to -inf, softmax over the whole row, weighted sum over all of
@@ -86,16 +87,6 @@ mod tests {
             }
         }
         out
-    }
-
-    fn noise(len: usize, seed: u32) -> Vec<f32> {
-        let mut s = seed | 1;
-        (0..len)
-            .map(|_| {
-                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-            })
-            .collect()
     }
 
     fn heads(n_heads: usize, n_kv_heads: usize) -> Heads {

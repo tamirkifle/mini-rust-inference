@@ -91,16 +91,7 @@ fn dot32(w: &[u8], a: &[i8]) -> i32 {
 mod tests {
     use super::*;
     use crate::gguf::{dequantize_into, DType};
-
-    fn noise(len: usize, seed: u32) -> Vec<f32> {
-        let mut s = seed | 1;
-        (0..len)
-            .map(|_| {
-                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
-            })
-            .collect()
-    }
+    use crate::testutil::noise;
 
     /// Q8_0 bytes with no encoder behind them: the quants are pseudorandom and
     /// every scale is a power of two, so `q * d` is exact in f32 and the f64
