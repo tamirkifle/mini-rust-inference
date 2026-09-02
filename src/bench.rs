@@ -108,7 +108,7 @@ fn reclaimable(out: &str) -> Option<u64> {
         "Pages purgeable",
     ]
     .iter()
-    .filter_map(|k| vm_stat_pages(&out, k))
+    .filter_map(|k| vm_stat_pages(out, k))
     .sum();
     Some(pages * page)
 }
