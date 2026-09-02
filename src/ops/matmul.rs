@@ -2,10 +2,9 @@
 
 use rayon::prelude::*;
 
-/// Tile edge along all three dimensions. At 64 the three live panels are 48 KiB
-/// together, which sits inside the 128 KiB L1D of an Apple performance core. The
-/// old repo tried 32 and measured it 5x *slower* than the untiled loop at
-/// 1024x1024: the panels were small enough that the bookkeeping outweighed them.
+/// 64 puts the three live panels at 48 KiB, inside an Apple performance core's
+/// 128 KiB L1D. The old repo's 32 measured 5x *slower* than no tiling at all at
+/// 1024x1024, the panels being too small to pay for the bookkeeping.
 const TILE: usize = 64;
 
 /// `C = A @ B` for `a` of `[m, k]`, `b` of `[k, n]`, `c` of `[m, n]`.
@@ -18,16 +17,14 @@ pub fn matmul(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize)
     if k == 0 || c.is_empty() {
         return;
     }
-    // Bands are whole tiles of rows and they write into disjoint slices, so the
-    // split needs no stitching pass and no work threshold: anything up to 64
-    // rows deep — every decode-shaped call — is one chunk and never leaves the
-    // calling thread.
+    // Bands write into disjoint slices, so there is no stitching pass, and none
+    // of the work thresholds the old repo needed: a call under 64 rows deep —
+    // every decode-shaped one — is a single chunk that never leaves this thread.
     c.par_chunks_mut(TILE * n)
         .zip(a.par_chunks(TILE * k))
         .for_each(|(cb, ab)| band(ab, b, cb, k, n));
 }
 
-/// One horizontal band of `C` — up to `TILE` rows — tiled over `k` and `n`.
 fn band(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
     for pp in (0..k).step_by(TILE) {
         let p_end = (pp + TILE).min(k);
@@ -43,9 +40,9 @@ fn band(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
     }
 }
 
-/// Stride 1 on both sides and lengths LLVM can prove equal, which is the whole
-/// requirement for it to unroll this into `fmul.4s`/`fadd.4s`. The old repo
-/// wrote the same loop by hand in NEON intrinsics and measured it 4.4x slower.
+/// Stride 1 on both sides with lengths LLVM can prove equal is the whole
+/// requirement for `fmul.4s`/`fadd.4s`, four deep, in the linked binary. The old
+/// repo wrote this loop by hand in NEON intrinsics and measured it 4.4x slower.
 #[inline]
 fn axpy(c: &mut [f32], b: &[f32], s: f32) {
     for (cv, &bv) in c.iter_mut().zip(b) {
@@ -57,9 +54,7 @@ fn axpy(c: &mut [f32], b: &[f32], s: f32) {
 mod tests {
     use super::*;
 
-    /// The definition, `c[i,j] = sum_p a[i,p] * b[p,j]`, in the order the
-    /// definition is written. It sums along a different axis order than the
-    /// tiled kernel does, so agreement is evidence and not a shared bug.
+    /// `c[i,j] = sum_p a[i,p] * b[p,j]`, looped in the order it is written.
     fn naive(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
         let mut c = vec![0.0; m * n];
         for i in 0..m {
@@ -84,9 +79,8 @@ mod tests {
             .collect()
     }
 
-    /// Per-element relative error is noise where a dot product of signed inputs
-    /// lands near zero, so scale the worst absolute error by the largest value
-    /// in the reference instead.
+    /// Per-element relative error is noise wherever a dot product of signed
+    /// inputs lands near zero, so scale by the largest reference value instead.
     fn rel_err(got: &[f32], want: &[f32]) -> f32 {
         let scale = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         let worst = got
@@ -145,12 +139,10 @@ mod tests {
         matmul(&[0.0; 12], &[], &mut [], 3, 4, 0);
     }
 
-    /// Tiling along k splits the chain of adds into runs of 64 but never
-    /// reorders it, so every element still comes out as the same ascending-p
-    /// mul-then-add sequence naive() computes. That is what lets task 12 gate a
-    /// kernel change on token IDs instead of a logit bound; if a compiler ever
-    /// contracts one of these loops to fmla and not the other, this is where it
-    /// shows up.
+    /// Tiling along k breaks the chain of adds into runs of 64 but never
+    /// reorders it, so a kernel change can be gated on token IDs rather than on
+    /// a logit bound. A compiler that contracts one of the two loops to `fmla`
+    /// and not the other would show up here first.
     #[test]
     fn the_tiled_sum_is_bit_identical_to_the_naive_one() {
         let (m, k, n) = (70, 101, 37);
