@@ -14,7 +14,7 @@ use inferrs::ops::{matmul_nt, matmul_q8};
 /// thread, one accumulator. That last part is what `matmul_nt` stopped doing,
 /// so the gap between rung 1 and rung 2 is now the thread count and the lane
 /// split together. Two cache-blocked rungs used to sit here and both lost to
-/// the loop they were blocking; `bench/FINDINGS.md` has the numbers.
+/// the plain loop they were blocking, so neither survived into the engine.
 fn naive(a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
     for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
         for (o, wrow) in crow.iter_mut().zip(w.chunks_exact(k)) {
