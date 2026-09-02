@@ -10,10 +10,10 @@ use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
 const PAR_MIN_WORK: usize = 1 << 20;
 
 /// `c[i, j] = <a[i, ..], w[j, ..]>` for `w` the raw Q8_0 bytes of an `[n, k]`
-/// weight: `n` rows of `k / 32` blocks, each `{ f16 d; i8 qs[32] }`. NT, not
-/// the f32 kernel's NN, because GGUF sets `ne[0]` to the input width — an
-/// output channel is already contiguous, and the transpose an NN kernel would
-/// need at load is the allocation this path exists to avoid.
+/// weight: `n` rows of `k / 32` blocks, each `{ f16 d; i8 qs[32] }`. NT and not
+/// NN, because GGUF sets `ne[0]` to the input width. An output channel is
+/// therefore already contiguous, and the transpose an NN kernel would need at
+/// load is the allocation this path exists to avoid.
 pub fn matmul_q8(a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usize) {
     assert_eq!(a.len(), m * k, "a is not {m}x{k}");
     assert_eq!(c.len(), m * n, "c is not {m}x{n}");
@@ -40,8 +40,9 @@ pub fn matmul_q8(a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usiz
     }
 }
 
-/// One activation row to Q8_0: an `i8` per element, a scale per 32 and not per
-/// row — the test below measures 3.3x for that on a synthetic outlier channel.
+/// One activation row to Q8_0: an `i8` per element, a scale per 32 rather than
+/// per row. On a synthetic outlier channel the test below measures 3.3x the
+/// relative error when one scale covers the whole row.
 fn quantize_row(a: &[f32], q: &mut [i8], d: &mut [f32]) {
     let blocks = a.chunks_exact(Q8_ELEMS).zip(q.chunks_exact_mut(Q8_ELEMS));
     for ((block, out), ds) in blocks.zip(d) {

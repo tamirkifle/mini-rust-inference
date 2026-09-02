@@ -1,7 +1,7 @@
 use super::{f16_to_f32, DType, Error, Result, TensorInfo};
 
-/// ggml's `block_q8_0` is `{ ggml_half d; int8_t qs[32]; }` — 34 bytes for 32
-/// values, blocks laid consecutively along ne[0]. Element `i` of a block is
+/// ggml's `block_q8_0` is `{ ggml_half d; int8_t qs[32]; }`, so 34 bytes for 32
+/// values, with blocks laid consecutively along ne[0]. Element `i` of a block is
 /// `qs[i] * d`, with `d` widened to f32 before the multiply.
 pub(crate) const Q8_ELEMS: usize = 32;
 pub(crate) const Q8_BYTES: usize = 34;

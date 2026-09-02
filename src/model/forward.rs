@@ -120,7 +120,7 @@ impl<'a> Model<'a> {
 }
 
 /// One layer, in place on `b.x`. Each sublayer norms the stream into `b.norm`
-/// and adds its result back — norming over `b.x` is the silent bug here.
+/// and adds its result back. Norming over `b.x` instead is the silent bug here.
 fn block(
     w: &Layer,
     layer: usize,

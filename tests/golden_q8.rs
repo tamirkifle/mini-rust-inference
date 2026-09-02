@@ -111,8 +111,8 @@ fn the_full_tensor_matches_the_reference_matmul() {
 
 /// The task's own gate: multiply the mapped Q8_0 bytes directly and compare
 /// against dequantizing the same bytes and multiplying in f64. The two disagree
-/// by design — the direct path quantizes the activation to 8 bits — so what is
-/// asserted is the size of the disagreement, not equality.
+/// by design, since the direct path quantizes the activation to 8 bits. What
+/// is asserted is the size of that disagreement, not equality.
 #[test]
 fn the_direct_kernel_tracks_the_dequantized_product() {
     for (name, model) in GOLDENS {

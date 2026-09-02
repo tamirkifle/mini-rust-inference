@@ -15,7 +15,7 @@ pub const DECODE_MAX_THREADS: usize = 16;
 pub const DECODE_THREADS_ENV: &str = "INFERRS_DECODE_THREADS";
 
 /// `None` means "stay on the global pool", the answer whenever a cap would not
-/// actually narrow it — idle threads in a second pool buy nothing.
+/// actually narrow it. Idle threads in a second pool buy nothing.
 fn resolve(available: usize, requested: Option<usize>) -> Option<usize> {
     let cap = match requested {
         Some(0) => return None,
@@ -106,8 +106,8 @@ mod tests {
     }
 
     /// `install` must hand back the closure's value rather than swallow it, and
-    /// the pool it installs must be the one `current_num_threads` reports —
-    /// that equality is what lets the band split in `matmul_q8` stay unchanged.
+    /// the pool it installs must be the one `current_num_threads` reports. That
+    /// equality is what lets the band split in `matmul_q8` stay unchanged.
     #[test]
     fn the_pool_is_what_the_kernels_see() {
         let seen = with_decode_pool(rayon::current_num_threads);
