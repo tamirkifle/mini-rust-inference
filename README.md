@@ -52,17 +52,17 @@ The rest is the tooling around that path:
 
 Three goals, in priority order.
 
-Run a real model end to end with no ML dependencies, on files this project did not write. The parser
-reads what llama.cpp writes, and `inferrs compare` puts the two engines side by side on the
-same file.
+Run a real model end to end with no ML dependencies, on files this project did not write.
+The parser reads what llama.cpp writes, and `inferrs compare` puts the two engines side by
+side on the same file.
 
 Keep it inside the machine's memory by never dequantizing at load. Weights stay Q8_0 and
 mmapped and the matmul reads them in place. `--weights f32` exists to make that decision
 measurable, not because anything needs it.
 
 Measure honestly enough that the numbers survive being checked later. That is why measuring
-is a subcommand and not a script run once: `inferrs bench --repeat 3` prints a median and
-a spread, and every throughput number below carries the context length it was taken at.
+is a subcommand and not a script run once: `inferrs bench --repeat 3` prints a median and a
+spread, and every throughput number below carries the context length it was taken at.
 
 ## Results
 
@@ -255,17 +255,16 @@ target/release/inferrs bench llama-160m-chat-v1.q8_0.gguf --repeat 3 -n 64
 target/release/inferrs compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
 ```
 
-A fresh clone ran exactly that. It read 154.3, 142.0 and 104.1 tok/s at the three
-contexts against the 146.8, 135.6 and 101.5 in the table above, on a laptop that happened
-to be quieter. That difference is the machine, and it is why the table is a median of
+A fresh clone ran exactly that. It read 154.3, 142.0 and 104.1 tok/s at the three contexts
+against the 146.8, 135.6 and 101.5 in the table above, on a laptop that happened to be
+quieter. That difference is the machine, and it is why the table is a median of
 three.
 
 Two things about that download. The transcripts above write `inferrs` for
 `target/release/inferrs` and name `models/`, a gitignored symlink to local copies, so the
-paths differ. And the file behind the URL is a different Q8_0
-quantization of the same base model: same tensor shapes and same block layout, so the
-throughput table holds, but the tensor bytes differ, so `compare` misses on a
-different prompt. The second command also needs a llama.cpp build on your PATH;
+paths differ. And the file behind the URL is a different Q8_0 quantization
+of the same base model: same tensor shapes and same block layout, so the throughput table
+holds, but the tensor bytes differ, so `compare` misses on a different prompt. The second command also needs a llama.cpp build on your PATH;
 `brew install llama.cpp` provides one.
 
 Neither command checks whether your machine is busy. The spread column is how you find out
