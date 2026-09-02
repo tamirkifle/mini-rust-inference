@@ -65,7 +65,6 @@ pub fn with_decode_pool<T: Send, F: FnOnce() -> T + Send>(f: F) -> T {
     }
 }
 
-#[must_use]
 pub fn decode_threads() -> usize {
     pool().map_or_else(
         rayon::current_num_threads,
