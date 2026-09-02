@@ -6,6 +6,8 @@
 
 use std::time::{Duration, Instant};
 
+use inferrs::ops::{matmul, matmul_q8};
+
 const TILE: usize = 64;
 
 /// Rung 1. Untiled, one thread, `j` innermost so both loads and the store walk
@@ -59,18 +61,82 @@ fn time(reps: usize, mut run: impl FnMut()) -> Vec<Duration> {
     out
 }
 
-/// `bytes` is the weight side of the traffic. At m = 1 the ladder is a
-/// bandwidth test, and GFLOP/s alone hides why the Q8_0 rung wins.
-fn report(name: &str, reps: usize, flops: f64, bytes: f64, run: impl FnMut()) {
+fn report(name: &str, reps: usize, flops: f64, bytes: Option<f64>, run: impl FnMut()) {
     let d = time(reps, run);
     let med = d[d.len() / 2].as_secs_f64();
     let spread = d[d.len() - 1].as_secs_f64() / d[0].as_secs_f64();
+    let bw = match bytes {
+        Some(b) => format!("{:7.1} GB/s", b / med / 1e9),
+        None => " ".repeat(12),
+    };
     println!(
-        "  {name:<16} {:9.2} ms {:7.1} GFLOP/s {:7.1} GB/s   spread {spread:.2}x",
+        "  {name:<16} {:9.2} ms {:7.1} GFLOP/s {bw}   spread {spread:.2}x",
         med * 1e3,
         flops / med / 1e9,
-        bytes / med / 1e9,
     );
 }
 
-fn main() {}
+/// Q8_0 as ggml writes it: `{ f16 d; i8 qs[32] }`, 34 bytes, blocked along the
+/// input width. Scales are powers of two and quants are noise; the ladder times
+/// byte traffic, so only the shape of the buffer has to be right.
+fn q8_weights(n: usize, nb: usize, seed: u32) -> Vec<u8> {
+    let mut s = seed | 1;
+    let mut out = Vec::with_capacity(n * nb * 34);
+    for _ in 0..n * nb {
+        out.extend_from_slice(&0x3000u16.to_le_bytes()); // 2^-3
+        for _ in 0..32 {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            out.push((s >> 16) as u8);
+        }
+    }
+    out
+}
+
+fn noise(len: usize, seed: u32) -> Vec<f32> {
+    let mut s = seed | 1;
+    (0..len)
+        .map(|_| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+        })
+        .collect()
+}
+
+fn ladder(m: usize, k: usize, n: usize, reps: usize) {
+    let (a, b) = (noise(m * k, 7), noise(k * n, 31));
+    let w = q8_weights(n, k / 32, 9);
+    let mut c = vec![0.0f32; m * n];
+    let flops = 2.0 * (m * k * n) as f64;
+    // Weight bytes per second is only the machine's stream rate when the weight
+    // is read once. At m = 1024 the naive rung walks all of `b` per row.
+    let once = m == 1;
+    let (dense, quant) = (
+        once.then_some((b.len() * 4) as f64),
+        once.then_some(w.len() as f64),
+    );
+
+    println!("\n[{m}, {k}] x [{k}, {n}]   {} reps", reps);
+    report("naive stride-1", reps, flops, dense, || {
+        naive(&a, &b, &mut c, k, n)
+    });
+    report("cache-blocked", reps, flops, dense, || {
+        blocked(&a, &b, &mut c, k, n)
+    });
+    report("blocked+rayon", reps, flops, dense, || {
+        matmul(&a, &b, &mut c, m, k, n)
+    });
+    // The Q8_0 rung is the only one reading an [n, k] weight: that is the
+    // orientation GGUF stores, and transposing it would be the allocation the
+    // kernel exists to avoid. Same FLOPs, a quarter of the bytes.
+    report("q8_0 direct", reps, flops, quant, || {
+        matmul_q8(&a, &w, &mut c, m, k, n)
+    });
+}
+
+fn main() {
+    // No AVX2 or INT8-intrinsic rung: this machine is aarch64, an x86 rung here
+    // would never execute, and the old repo carried a wrong AVX2 kernel for
+    // months for exactly that reason.
+    ladder(1024, 1024, 1024, 5);
+    ladder(1, 4096, 11008, 9);
+}
