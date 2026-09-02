@@ -166,9 +166,9 @@ a 36% drop between t=8 and t=10 rather than as a measured cause.
 The old engine's other lesson here is about work thresholds, and this engine only half took it.
 Its `AUTO_ROW_PARALLEL_MIN_WORK`, `AUTO_COL_PARALLEL_MIN_WORK` and Q8_0-direct thresholds were
 all fitted on this same 8P+2E laptop, and none of them transferred: on the four x86 machines
-the default settings ran at the wrong end of the curve and cost up to 2x. `ops::matmul` here
-splits `c` into fixed 64-row bands with no threshold, which is a worse fit for m=1 and a
-constant nobody has to re-tune per machine class. `matmul_q8` is the exception. It still
+the default settings ran at the wrong end of the curve and cost up to 2x. `matmul_nt` here
+hands every output row to rayon with no threshold and no tunable, which costs something on a
+tiny projection and costs nobody a re-tune per machine class. `matmul_q8` is the exception. It still
 carries `PAR_MIN_WORK = 1 << 20` from the old repo's sweep, not re-measured for this crate, and
 it is the one kernel a Q8_0 decode step actually runs. The threshold that survived is the one
 with the least evidence behind it.
@@ -178,52 +178,50 @@ cores",
 because a constant fitted to one laptop is exactly the failure the 16 exists to avoid.
 `INFERRS_DECODE_THREADS=4` is available and is worth 25% on the 160M model here.
 
-## The kernel ladder, and the rung that goes down
+## The kernel ladder
 
-`benches/kernels.rs` times four ways to do the same product. Three separate release-build
-invocations, medians below, full transcript in `bench/results/kernels.task23.txt`.
+`benches/kernels.rs` times three ways to do the same product: a serial dot-product
+baseline, `matmul_nt`, and `matmul_q8`. The last two are the kernels a forward pass runs,
+one per weight dtype. Three separate release-build invocations, medians below, full
+transcript in `bench/results/kernels.three-rung.txt`.
 
 ```
 cargo bench --bench kernels
 ```
 
-`[1024, 1024] x [1024, 1024]`, 5 reps:
+| rung | 1024^3 ms | GFLOP/s | decode ms | GFLOP/s | weight GB/s |
+|---|---:|---:|---:|---:|---:|
+| naive serial | 876.70 | 2.4 | 40.86 | 2.2 | 4.4 |
+| matmul_nt | 188.26 | 11.4 | 4.89 | 18.5 | 36.9 |
+| matmul_q8 | 52.95 | 40.6 | 0.65 | 138.1 | 73.4 |
 
-| rung | ms | GFLOP/s |
-|---|---:|---:|
-| naive stride-1 | 83.5 | 25.7 |
-| cache-blocked, serial | 120.1 | 17.9 |
-| cache-blocked + rayon | 15.7 | 136.7 |
-| q8_0 direct | 54.6 | 39.3 |
+The decode shape is `[1, 4096]` against an `[11008, 4096]` weight. Within-run spread was
+1.00x to 1.18x, and across the three invocations no median moved more than 3.6%.
 
-`[1, 4096] x [4096, 11008]`, the decode shape, 9 reps:
+**The f32 rungs are both an order of magnitude off the machine.** 2.4 GFLOP/s serial is
+not what this laptop does with f32 — the rung deleted along with that kernel ran the same FLOPs at
+25.7 GFLOP/s on one thread, reading a weight already transposed into `[k, n]`. The
+difference is the accumulator. `[k, n]` lets the inner loop add into a whole row of
+outputs, which vectorizes; `[n, k]` makes it a dot product summing into one scalar, and
+f32 addition is not associative so nothing may reorder it. I have not confirmed that
+against the disassembly. It costs `matmul_nt` roughly 10x, and it buys the load path a
+1.74 s transpose and a second full-size buffer that it does not pay. Nobody has priced
+those against each other since.
 
-| rung | ms | GFLOP/s | weight GB/s |
-|---|---:|---:|---:|
-| naive stride-1 | 3.60 | 25.1 | 50.1 |
-| cache-blocked, serial | 7.91 | 11.4 | 22.8 |
-| cache-blocked + rayon | 7.93 | 11.4 | 22.7 |
-| q8_0 direct | 0.66 | 136.3 | 72.4 |
+**Rayon is worth 4.7x at 1024^3 and 8.4x at the decode shape.** The larger figure at the
+smaller shape is the whole reason `matmul_nt` splits output rows rather than input rows:
+at m = 1 there are no input rows to split, and the deleted kernel chunked by 64
+of them and so ran single-threaded on every decode step it was given.
 
-**The blocking is a pessimization, at both shapes.** 120 ms against 83, and 7.91 against
-3.60. `TILE = 64` was chosen to put three live panels inside a 128 KiB L1D, and it does, and
-it still loses to a plain stride-1 triple loop that the compiler vectorizes without help.
-The 7.6x between the serial blocked rung and the rayon rung at 1024^3 is threading and
-nothing else, because rungs two and three run the identical loop nest; against the naive
-rung the rayon one is only 5.3x. Do not read the ladder as tiling
-plus threading; read it as threading paying for tiling's overhead and then some.
+Q8_0 is a further 3.6x at 1024^3 and 7.5x at decode, on a quarter of the weight bytes at
+twice the stream rate. Reading 4.4 GB/s on the naive rung and 73.4 GB/s on the q8_0 one at
+the same FLOP count is the clearest statement here that decode is bandwidth-bound.
 
-**At the decode shape the rayon rung is not threaded at all.** `matmul` chunks `c` by 64
-rows, so a 1-row call is one chunk on the calling thread. Rungs two and three agreeing to
-0.02 ms is the proof. The whole f32 decode win, such as it is, would have to come from
-somewhere else.
-
-**And it does: the q8_0 rung is 5.5x the naive f32 rung at the decode shape**, on a quarter
-of the weight bytes at 1.45x the stream rate. That is the only rung of the four that the
-engine's decode path actually executes. `ops::matmul` is not called from `src/model/` at
-all: a dequantized weight goes through `matmul_nt`, which parallelizes over output rows and
-so does have work to split at m=1. The ladder bounds the alternatives; it does not time the
-shipped f32 path, and a rung for `matmul_nt` is the obvious thing missing from it.
+The ladder had four rungs before this, two of them cache-blocked at `TILE = 64`, and
+they are gone because blocking lost: 120.08 ms against 83.52 at 1024^3 and 7.91 against
+3.60 at decode, both to a plain stride-1 loop the compiler vectorized without help. The
+tiled kernel those rungs timed had no caller in `src/` at all. Transcript for that run is
+still in `bench/results/kernels.task23.txt`.
 
 No AVX2 or NEON-intrinsic rung. This machine is aarch64, an x86 rung would never run here,
 and the old engine carried a wrong AVX2 kernel for months for exactly that reason.
