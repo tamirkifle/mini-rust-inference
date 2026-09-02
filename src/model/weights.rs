@@ -127,6 +127,29 @@ impl<'a> Weights<'a> {
         })
     }
 
+    /// `--weights f32`, applied after binding: the mapping is already open and
+    /// the blocks cost nothing to hold, so there is no reason to branch inside
+    /// `bind`. Norm weights are f32 in every file and skipped.
+    pub fn dequantize(&mut self) {
+        self.token_embd.dequantize();
+        for l in &mut self.layers {
+            for w in [
+                &mut l.wq,
+                &mut l.wk,
+                &mut l.wv,
+                &mut l.wo,
+                &mut l.gate,
+                &mut l.up,
+                &mut l.down,
+            ] {
+                w.dequantize();
+            }
+        }
+        if let Some(head) = &mut self.lm_head {
+            head.dequantize();
+        }
+    }
+
     pub fn lm_head(&self) -> &Linear<'a> {
         self.lm_head.as_ref().unwrap_or(&self.token_embd)
     }
