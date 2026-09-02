@@ -1,7 +1,6 @@
-//! Prompt token IDs against the old implementation, which agrees with
-//! llama.cpp. Captured with:
-//!
-//!     llm generate models/<model> --prompt "<p>" -n 1 --token-ids
+//! Prompt token IDs recorded from `mini-rust-inference`, a predecessor engine
+//! that agrees with llama.cpp on these prompts. They were captured with its
+//! binary, not this one, so nothing here regenerates them.
 //!
 //! The two vocabularies are both 32000-entry llama SentencePiece and still
 //! disagree on "café", "crab" and runs of spaces, so neither table is
