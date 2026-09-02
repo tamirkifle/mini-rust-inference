@@ -6,6 +6,7 @@
 //! survives a release, so the token half of this compares the tokenizer and the
 //! text half compares everything downstream of it.
 
+use std::fmt;
 use std::process::Command;
 
 /// Enough shapes to catch a wrong tokenizer — numerals, a comma-heavy opener,
@@ -87,4 +88,110 @@ fn prompt_tokens(stderr: &str) -> Vec<u32> {
         .lines()
         .filter_map(|l| l.split_once(" -> ")?.0.trim().parse().ok())
         .collect()
+}
+
+/// One prompt through both engines. `reference` carries the failure when the
+/// reference could not be run or its output could not be read.
+pub struct Row {
+    pub prompt: &'static str,
+    pub tokens: Vec<u32>,
+    pub text: String,
+    pub reference: Result<RefRun, String>,
+}
+
+impl Row {
+    /// Character index of the first disagreement, counting a shorter
+    /// continuation as a disagreement at its own end.
+    fn diverges_at(&self, other: &str) -> Option<usize> {
+        let (mine, theirs) = (self.text.chars(), other.chars());
+        mine.clone()
+            .zip(theirs)
+            .position(|(a, b)| a != b)
+            .or_else(|| {
+                let n = mine.count().min(other.chars().count());
+                (self.text.chars().count() != other.chars().count()).then_some(n)
+            })
+    }
+}
+
+/// The continuation from `at` on, one line, capped so a wrapped terminal does
+/// not hide which side is which.
+fn snippet(text: &str, at: usize) -> String {
+    text.chars()
+        .skip(at)
+        .take(44)
+        .flat_map(|c| match c {
+            '\n' => "\\n".chars().collect::<Vec<_>>(),
+            '\t' => "\\t".chars().collect(),
+            c => vec![c],
+        })
+        .collect()
+}
+
+pub struct Report<'a> {
+    pub model: String,
+    pub bin: &'a str,
+    pub steps: usize,
+    pub rows: Vec<Row>,
+}
+
+impl fmt::Display for Report<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "compare  {}", self.model)?;
+        writeln!(f, "  reference  {}", self.bin)?;
+        writeln!(
+            f,
+            "  steps      {} per prompt, greedy, CPU only\n",
+            self.steps
+        )?;
+        writeln!(f, "  {:<16}{:<34}prompt", "prompt tokens", "continuation")?;
+
+        let (mut tokens_ok, mut text_ok, mut ran) = (0, 0, 0);
+        let mut diverged = Vec::new();
+        for row in &self.rows {
+            let (a, b) = match &row.reference {
+                Err(why) => ("-".to_string(), format!("reference failed: {why}")),
+                Ok(r) => {
+                    ran += 1;
+                    tokens_ok += usize::from(r.tokens == row.tokens);
+                    let at = row.diverges_at(&r.text);
+                    text_ok += usize::from(at.is_none());
+                    if let Some(at) = at {
+                        diverged.push((row, r, at));
+                    }
+                    (tokens(&row.tokens, &r.tokens), text(&row.text, at))
+                }
+            };
+            writeln!(f, "  {a:<16}{b:<34}{:?}", row.prompt)?;
+        }
+
+        for (row, r, at) in diverged {
+            writeln!(f, "\n  {:?} from char {at}", row.prompt)?;
+            writeln!(f, "    reference  {}", snippet(&r.text, at))?;
+            writeln!(f, "    inferrs    {}", snippet(&row.text, at))?;
+        }
+        write!(
+            f,
+            "\n{tokens_ok}/{ran} prompts tokenize identically, \
+             {text_ok}/{ran} continuations agree"
+        )
+    }
+}
+
+fn tokens(ours: &[u32], theirs: &[u32]) -> String {
+    if theirs.is_empty() {
+        "not reported".into()
+    } else if ours == theirs {
+        format!("{}/{}", ours.len(), theirs.len())
+    } else {
+        format!("differ, {} vs {}", ours.len(), theirs.len())
+    }
+}
+
+fn text(ours: &str, at: Option<usize>) -> String {
+    let n = ours.chars().count();
+    match at {
+        None => format!("identical, {n} chars"),
+        Some(at) => format!("diverges at char {at} of {n}"),
+    }
 }
