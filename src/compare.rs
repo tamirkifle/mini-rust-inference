@@ -181,7 +181,10 @@ impl fmt::Display for Report<'_> {
         for (row, r, at) in diverged {
             writeln!(f, "\n  {:?} from char {at}", row.prompt)?;
             if let Some((step, gap)) = row.margin_at(at) {
-                writeln!(f, "    step {step}, our top-2 logit gap there was {gap:.4}")?;
+                writeln!(
+                    f,
+                    "    step {step}, inferrs top-2 logit gap there was {gap:.4}"
+                )?;
             }
             writeln!(f, "    reference  {}", snippet(&r.text, at))?;
             writeln!(f, "    inferrs    {}", snippet(&row.text, at))?;

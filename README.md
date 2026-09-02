@@ -137,7 +137,7 @@ compare  Llama-160M-Chat-v1.Q8_0.gguf
   "The three primary colors are red,"      8/8           diverges at char 18
 
   "The three primary colors are red," from char 18
-    step 5, our top-2 logit gap there was 0.0137
+    step 5, inferrs top-2 logit gap there was 0.0137
     reference   The three primary colors are red, blue, and
     inferrs    \n\n\nThe three primary colors are red, blue, a
 
