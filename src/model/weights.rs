@@ -59,6 +59,76 @@ impl<'a> Linear<'a> {
     }
 }
 
+pub struct Layer<'a> {
+    pub attn_norm: Vec<f32>,
+    pub wq: Linear<'a>,
+    pub wk: Linear<'a>,
+    pub wv: Linear<'a>,
+    pub wo: Linear<'a>,
+    pub ffn_norm: Vec<f32>,
+    pub gate: Linear<'a>,
+    pub up: Linear<'a>,
+    pub down: Linear<'a>,
+}
+
+pub struct Weights<'a> {
+    pub config: Config,
+    pub embed: Linear<'a>,
+    pub layers: Vec<Layer<'a>>,
+    pub out_norm: Vec<f32>,
+    lm_head: Option<Linear<'a>>,
+}
+
+impl<'a> Weights<'a> {
+    pub fn bind(meta: &Metadata, table: &TensorTable, map: &'a [u8]) -> Result<Self> {
+        let config = Config::from_metadata(meta)?;
+        let (embed, ffn, vocab) = (config.embed, config.ffn, config.vocab);
+        let (q_dim, kv_dim) = (config.heads.dim(), config.heads.kv_dim());
+
+        let mut layers = Vec::with_capacity(config.n_layers);
+        for i in 0..config.n_layers {
+            let of = |part: &str| format!("blk.{i}.{part}.weight");
+            let lin = |part: &str, k, n| Linear::bind(table, map, &of(part), k, n);
+            layers.push(Layer {
+                attn_norm: norm(table, map, &of("attn_norm"), embed)?,
+                wq: lin("attn_q", embed, q_dim)?,
+                wk: lin("attn_k", embed, kv_dim)?,
+                wv: lin("attn_v", embed, kv_dim)?,
+                wo: lin("attn_output", q_dim, embed)?,
+                ffn_norm: norm(table, map, &of("ffn_norm"), embed)?,
+                gate: lin("ffn_gate", embed, ffn)?,
+                up: lin("ffn_up", embed, ffn)?,
+                down: lin("ffn_down", ffn, embed)?,
+            });
+        }
+
+        // A converter drops output.weight when the unembedding is the embedding
+        // table read the other way. Both are [vocab, embed] on disk, so the tie
+        // costs nothing here; missing it would cost 262 MB on TinyLlama.
+        let lm_head = match table.get(LM_HEAD) {
+            Some(_) => Some(Linear::bind(table, map, LM_HEAD, embed, vocab)?),
+            None => None,
+        };
+        Ok(Self {
+            embed: Linear::bind(table, map, "token_embd.weight", embed, vocab)?,
+            out_norm: norm(table, map, "output_norm.weight", embed)?,
+            config,
+            layers,
+            lm_head,
+        })
+    }
+
+    pub fn lm_head(&self) -> &Linear<'a> {
+        self.lm_head.as_ref().unwrap_or(&self.embed)
+    }
+
+    pub fn is_tied(&self) -> bool {
+        self.lm_head.is_none()
+    }
+}
+
+const LM_HEAD: &str = "output.weight";
+
 fn shaped<'t>(table: &'t TensorTable, name: &str, want: &[u64]) -> Result<&'t TensorInfo> {
     let info = table
         .get(name)
@@ -71,4 +141,8 @@ fn shaped<'t>(table: &'t TensorTable, name: &str, want: &[u64]) -> Result<&'t Te
         });
     }
     Ok(info)
+}
+
+fn norm(table: &TensorTable, map: &[u8], name: &str, len: usize) -> Result<Vec<f32>> {
+    dequantize(shaped(table, name, &[len as u64])?, map)
 }

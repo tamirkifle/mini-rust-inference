@@ -4,4 +4,4 @@ mod config;
 mod weights;
 
 pub use config::Config;
-pub use weights::Linear;
+pub use weights::{Layer, Linear, Weights};
