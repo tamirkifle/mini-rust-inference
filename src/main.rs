@@ -98,12 +98,11 @@ fn generate(args: &[String]) -> gguf::Result<()> {
     let (Some(path), Some(prompt)) = (path, flag(args, "--prompt")) else {
         return Err(Error::BadConfig("generate wants a model path and --prompt"));
     };
-    let steps: usize = match flag(args, "-n") {
-        Some(v) => v
-            .parse()
-            .map_err(|_| Error::BadConfig("-n wants a token count"))?,
-        None => 16,
-    };
+    let steps: usize = flag(args, "-n")
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| Error::BadConfig("-n wants a token count"))?
+        .unwrap_or(16);
 
     let (map, _, meta, table) = open(path)?;
     let tok = Tokenizer::from_metadata(&meta)?;
@@ -112,6 +111,7 @@ fn generate(args: &[String]) -> gguf::Result<()> {
         weights.dequantize();
     }
     let mut model = Model::new(weights, MAX_SEQ);
+    let dump_to = flag(args, "--dump-logits");
 
     let prompt_ids = tok.encode(prompt, true);
     let mut logits = model.forward(&prompt_ids, 0).to_vec();
@@ -124,7 +124,7 @@ fn generate(args: &[String]) -> gguf::Result<()> {
         // One line per step: the token this distribution produced, then the
         // distribution. `bench/harness/logitcmp.py` and the old engine agree
         // on this format down to the exponent style.
-        if flag(args, "--dump-logits").is_some() {
+        if dump_to.is_some() {
             let _ = write!(dump, "{next}");
             for v in &logits {
                 let _ = write!(dump, " {v:.7e}");
@@ -137,7 +137,7 @@ fn generate(args: &[String]) -> gguf::Result<()> {
         logits = model.forward(&[next], pos).to_vec();
     }
 
-    if let Some(path) = flag(args, "--dump-logits") {
+    if let Some(path) = dump_to {
         std::fs::write(path, dump)?;
     }
     println!("{}", tok.decode(&out));
