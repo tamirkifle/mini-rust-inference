@@ -34,3 +34,20 @@ pub fn softmax(row: &mut [f32]) {
         *v *= inv;
     }
 }
+
+/// `x * sigmoid(x)`, spelled as a divide so both tails behave: at large
+/// negative x the denominator overflows to inf and the result saturates at
+/// -0.0, where the `exp(x) / (1 + exp(x))` spelling gives NaN at large
+/// positive x instead.
+#[inline]
+pub fn silu(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
+
+/// `silu(gate) * up`, elementwise, written back over `gate`.
+pub fn swiglu(gate: &mut [f32], up: &[f32]) {
+    assert_eq!(gate.len(), up.len());
+    for (g, &u) in gate.iter_mut().zip(up) {
+        *g = silu(*g) * u;
+    }
+}
