@@ -7,8 +7,7 @@ use crate::model::Model;
 use crate::sampling::Sampler;
 use crate::tokenizer::Tokenizer;
 
-/// Wall clock for one `Session::generate`, in the two halves that behave
-/// differently.
+/// Wall clock for one `Session::generate`, split into its two halves.
 #[derive(Default)]
 pub struct Stats {
     /// Mapping the file and binding the weights. Filled in by the caller,
@@ -34,15 +33,12 @@ fn rate(n: usize, d: Duration) -> f64 {
 }
 
 impl fmt::Display for Stats {
-    /// Two traps for whoever reads these numbers later.
-    ///
-    /// Prefill on a short prompt mostly measures first-touch page faults on the
-    /// mapped weight file, not throughput: the old engine reported 3.15 tok/s
-    /// for a 13-token prompt and 60.2 tok/s for a 388-token one, same binary
-    /// and same machine. And decode rate means nothing without the context it
-    /// was measured at, because attention is O(context) — the 162M model drops
-    /// 44% between a 38-token and an 806-token context. Hence the trailing
-    /// `at context N`.
+    /// Prefill on a short prompt measures first-touch page faults on the mapped
+    /// weights more than throughput: the old engine read 3.15 tok/s for a
+    /// 13-token prompt and 60.2 for a 388-token one, same binary. And decode
+    /// rate is meaningless without its context, since attention is O(context)
+    /// and the 162M model drops 44% from a 38- to an 806-token one. Hence the
+    /// trailing `at context N`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "load     {:.2}s", self.load.as_secs_f64())?;
         writeln!(
@@ -66,12 +62,10 @@ impl fmt::Display for Stats {
 
 /// Peak resident set of this process, in bytes.
 ///
-/// `struct rusage` starts with two 16-byte timevals, so `ru_maxrss` is the
-/// fifth machine word on both platforms we build for. Reading it as words
-/// avoids declaring the rest of the struct, whose tail differs.
-///
-/// The units do not agree: macOS reports bytes, Linux reports kilobytes. That
-/// has been misread here before, in both directions.
+/// `struct rusage` opens with two 16-byte timevals, so `ru_maxrss` is the fifth
+/// machine word on both platforms; reading words skips declaring the tail,
+/// which differs. Units differ too — macOS bytes, Linux kilobytes — and that
+/// has been misread here before.
 pub fn peak_rss() -> u64 {
     extern "C" {
         fn getrusage(who: i32, usage: *mut u8) -> i32;
@@ -91,9 +85,7 @@ pub fn peak_rss() -> u64 {
 }
 
 /// A model, its tokenizer, its sampler, and how far the KV cache is filled.
-///
-/// The rope table and the cache live in `Model` and are built once, when it is
-/// loaded. A session is the per-sequence state on top of them.
+/// The rope table and the cache belong to `Model` and are built once at load.
 pub struct Session<'a> {
     model: Model<'a>,
     tok: Tokenizer,
@@ -117,9 +109,9 @@ impl<'a> Session<'a> {
 
     /// Prefill `prompt` from position zero, then decode at most `steps` tokens.
     ///
-    /// `on_step` sees every sampled token with the logits row it came from:
-    /// that is what `--dump-logits` writes, and how a caller streams output.
-    /// The returned ids stop short of EOS, but the callback still sees it.
+    /// `on_step` sees every sampled token with the logits row it came from, so
+    /// that `--dump-logits` and streaming share one loop. The returned ids stop
+    /// short of EOS; the callback still sees it.
     pub fn generate(
         &mut self,
         prompt: &str,
@@ -171,8 +163,8 @@ impl<'a> Session<'a> {
 mod tests {
     use super::*;
 
-    /// Pins the unit. Reading `ru_maxrss` as kilobytes on macOS, or the wrong
-    /// word of the struct, misses by 1024x or by orders of magnitude.
+    /// Pins the unit: reading kilobytes on macOS, or the wrong word of the
+    /// struct, misses by 1024x or worse.
     #[test]
     fn peak_rss_counts_bytes_that_were_actually_touched() {
         const CHUNK: usize = 192 << 20;
