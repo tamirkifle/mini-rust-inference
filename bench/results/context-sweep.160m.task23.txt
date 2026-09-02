@@ -1,0 +1,98 @@
+# decode vs context, Llama-160M-Chat-v1.Q8_0.gguf
+# arms alternated per context length: q8_0, then --weights f32, then the next n.
+
+### 160M q8_0 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags=''
+date: 2026-09-02T09:55:56Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 93.51%
+reclaimable before: 5223 MB   swap free: 1579 MB
+n=32   run=1 decode=32 tokens in 0.21s (154.3 tok/s) at context 37 on 10 threads rss=156 MiB cores=6.52
+n=32   run=2 decode=32 tokens in 0.20s (156.4 tok/s) at context 37 on 10 threads rss=156 MiB cores=6.83
+n=32   run=3 decode=32 tokens in 0.21s (155.0 tok/s) at context 37 on 10 threads rss=156 MiB cores=6.60
+idle after       : CPU idle: 92.78%
+reclaimable after: 5237 MB
+
+### 160M f32 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags='--weights f32'
+date: 2026-09-02T09:56:01Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 93.40%
+reclaimable before: 5221 MB   swap free: 1579 MB
+n=32   run=1 decode=32 tokens in 0.66s (48.5 tok/s) at context 37 on 10 threads rss=800 MiB cores=7.17
+n=32   run=2 decode=32 tokens in 0.65s (49.4 tok/s) at context 37 on 10 threads rss=800 MiB cores=7.73
+n=32   run=3 decode=32 tokens in 0.66s (48.8 tok/s) at context 37 on 10 threads rss=800 MiB cores=7.66
+idle after       : CPU idle: 95.4%
+reclaimable after: 5795 MB
+
+### 160M q8_0 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags=''
+date: 2026-09-02T09:56:08Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 93.64%
+reclaimable before: 5792 MB   swap free: 1579 MB
+n=195  run=1 decode=195 tokens in 1.35s (144.0 tok/s) at context 200 on 10 threads rss=169 MiB cores=6.68
+n=195  run=2 decode=195 tokens in 1.36s (143.7 tok/s) at context 200 on 10 threads rss=169 MiB cores=6.57
+n=195  run=3 decode=195 tokens in 1.37s (142.1 tok/s) at context 200 on 10 threads rss=169 MiB cores=6.58
+idle after       : CPU idle: 93.45%
+reclaimable after: 5721 MB
+
+### 160M f32 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags='--weights f32'
+date: 2026-09-02T09:56:17Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 94.38%
+reclaimable before: 5713 MB   swap free: 1579 MB
+n=195  run=1 decode=195 tokens in 4.26s (45.7 tok/s) at context 200 on 10 threads rss=814 MiB cores=8.26
+n=195  run=2 decode=195 tokens in 4.22s (46.2 tok/s) at context 200 on 10 threads rss=814 MiB cores=8.30
+n=195  run=3 decode=195 tokens in 4.21s (46.3 tok/s) at context 200 on 10 threads rss=814 MiB cores=8.33
+idle after       : CPU idle: 93.16%
+reclaimable after: 5821 MB
+
+### 160M q8_0 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags=''
+date: 2026-09-02T09:56:35Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 93.96%
+reclaimable before: 5821 MB   swap free: 1579 MB
+n=395  run=1 decode=395 tokens in 2.97s (133.1 tok/s) at context 400 on 10 threads rss=183 MiB cores=6.66
+n=395  run=2 decode=395 tokens in 2.98s (132.6 tok/s) at context 400 on 10 threads rss=183 MiB cores=6.64
+n=395  run=3 decode=395 tokens in 3.00s (131.8 tok/s) at context 400 on 10 threads rss=183 MiB cores=6.60
+idle after       : CPU idle: 92.98%
+reclaimable after: 5708 MB
+
+### 160M f32 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags='--weights f32'
+date: 2026-09-02T09:56:49Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 94.42%
+reclaimable before: 5710 MB   swap free: 1579 MB
+n=395  run=1 decode=395 tokens in 8.75s (45.1 tok/s) at context 400 on 10 threads rss=828 MiB cores=8.39
+n=395  run=2 decode=395 tokens in 8.69s (45.5 tok/s) at context 400 on 10 threads rss=828 MiB cores=8.45
+n=395  run=3 decode=395 tokens in 8.77s (45.0 tok/s) at context 400 on 10 threads rss=828 MiB cores=8.39
+idle after       : CPU idle: 93.39%
+reclaimable after: 5902 MB
+
+### 160M q8_0 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags=''
+date: 2026-09-02T09:57:21Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 93.36%
+reclaimable before: 5904 MB   swap free: 1579 MB
+n=795  run=1 decode=795 tokens in 6.69s (118.8 tok/s) at context 800 on 10 threads rss=212 MiB cores=6.71
+n=795  run=2 decode=795 tokens in 6.72s (118.2 tok/s) at context 800 on 10 threads rss=212 MiB cores=6.74
+n=795  run=3 decode=795 tokens in 6.70s (118.6 tok/s) at context 800 on 10 threads rss=212 MiB cores=6.71
+idle after       : CPU idle: 93.57%
+reclaimable after: 5893 MB
+
+### 160M f32 — Llama-160M-Chat-v1.Q8_0.gguf, decode vs context, flags='--weights f32'
+date: 2026-09-02T09:57:46Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 93.20%
+reclaimable before: 6016 MB   swap free: 1579 MB
+n=795  run=1 decode=795 tokens in 18.30s (43.4 tok/s) at context 800 on 10 threads rss=856 MiB cores=8.41
+n=795  run=2 decode=795 tokens in 18.31s (43.4 tok/s) at context 800 on 10 threads rss=857 MiB cores=8.40
+n=795  run=3 decode=795 tokens in 18.25s (43.6 tok/s) at context 800 on 10 threads rss=856 MiB cores=8.40
+idle after       : CPU idle: 92.62%
+reclaimable after: 5972 MB
