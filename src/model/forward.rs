@@ -3,9 +3,8 @@ use crate::gguf::{Metadata, Result, TensorTable};
 use crate::model::{Config, Layer, Weights};
 use crate::ops::{rmsnorm, swiglu, RopeTable};
 
-/// Scratch for one `forward`, sized by how many tokens it was given and kept
-/// across calls so decode allocates nothing. One token of TinyLlama is 116 KB
-/// of this; a 512-token prompt grows the same buffers once and keeps them.
+/// Scratch for one `forward`, sized by the token count and kept across calls
+/// so decode allocates nothing. One token of TinyLlama is 116 KB of it.
 #[derive(Default)]
 struct Buffers {
     x: Vec<f32>,
@@ -41,8 +40,7 @@ impl Buffers {
 }
 
 /// A bound model and the state of one sequence. Prefill and decode are the
-/// same call: `forward` takes the tokens and the absolute position of the
-/// first, so a one-token call is a decode step and nothing branches on it.
+/// same call: a one-token `forward` is a decode step, and nothing branches.
 pub struct Model<'a> {
     weights: Weights<'a>,
     rope: RopeTable,
@@ -60,8 +58,7 @@ impl<'a> Model<'a> {
         Ok(Self::new(Weights::bind(meta, table, map)?, max_seq))
     }
 
-    /// `max_seq` is clamped to the file's own context length. Both the rope
-    /// table and the KV cache are allocated for it here, once.
+    /// Clamped to the file's context: rope table and KV cache are sized here.
     pub fn new(weights: Weights<'a>, max_seq: usize) -> Self {
         let c = &weights.config;
         let max_seq = max_seq.clamp(1, c.context);
@@ -84,12 +81,10 @@ impl<'a> Model<'a> {
     }
 
     /// Logits for the last of `tokens`, which occupy positions `pos ..`. Only
-    /// that row is unembedded: the vocab projection is the widest matmul in
-    /// the pass and sampling reads one row of it.
+    /// that row is unembedded; the vocab projection is the widest matmul here.
     ///
-    /// Calling again with a lower `pos` rewinds, no bookkeeping needed — a
-    /// query only ever reads cache rows at or before its own position, so
-    /// the stale tail beyond `pos + tokens.len()` is unreachable.
+    /// Calling again with a lower `pos` rewinds and needs no bookkeeping: a
+    /// query reads only cache rows at or before its own position.
     pub fn forward(&mut self, tokens: &[u32], pos: usize) -> &[f32] {
         let Self {
             weights,
@@ -124,9 +119,8 @@ impl<'a> Model<'a> {
     }
 }
 
-/// One layer, in place on `b.x`. Both sublayers add onto the residual stream
-/// instead of replacing it, and both norm the stream into `b.norm` and leave
-/// `b.x` alone — a norm written back over `b.x` is the classic silent bug here.
+/// One layer, in place on `b.x`. Each sublayer norms the stream into `b.norm`
+/// and adds its result back — norming over `b.x` is the silent bug here.
 fn block(
     w: &Layer,
     layer: usize,
