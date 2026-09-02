@@ -162,39 +162,44 @@ in it, and the link is a program I also wrote.
 
 ## What I learned
 
-**A bare tok/s figure means nothing here.** Attention is f32 and linear in context, so the
-arm that quotes best in the first table is also the one that decays worst. Quantizing the
-weights takes work out of the constant term and leaves the linear one alone: the same 763
-tokens of context cost 2.60 µs/token on the q8_0 arm against 2.80 µs/token on the f32 arm.
+**A bare tok/s figure means nothing here, and the falloff percentage is about the wrong
+term.** The 160M model loses 30.9% between context 95 and 831; TinyLlama loses 10.6%. That
+is not TinyLlama having better attention. In absolute terms the two cost nearly the same
+per token of context, 4.13 µs against 4.40 µs, because attention is f32 and linear in
+context in both. What differs is what sits underneath: TinyLlama spends 27.2 ms per token
+before any of that is counted and the 160M spends 6.8. A percentage falloff measures the
+denominator.
 
-**Not dequantizing is worth 4.8x memory, and the load column measures nothing.** `load` at
-0.01s is not a fast load, it is an absent one: mmapped weights are never touched at
-startup, so the page faults land in the first forward pass instead. A load time exists at
-all only on the f32 arm, which has to allocate and fill a second buffer before it starts.
+**Not dequantizing is worth 3.4x memory and 1.5x decode, and the load column measures
+nothing.** `load 0.01s` is not a fast load, it is an absent one. The weights are mmapped
+and untouched at startup, so the page faults land in the first forward pass instead, which
+is what the 102.6 tok/s prefill spread and the 36.2 tok/s cold prefill above are both
+showing. A load time exists at all only on the f32 arm, which has to allocate and fill a
+second buffer of four times the size before it can start.
 
-**The f32 kernel was waiting on an adder, and the ladder says so.** Medians of three
-release invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight: a
-serial dot-product baseline at 41.75 ms, `matmul_nt` at 1.68 ms, `matmul_q8` at 0.69 ms. At
-1024^3 the same order holds, at 893.62, 81.72 and 49.45 ms. Rayon is worth 4.77x to
-`matmul_nt` on ten cores and Q8_0 another 2.4x on a quarter of the weight bytes. The
-disassembly of the linked binary showed the dot product running one `fadd` per element on a
-single dependency chain, 2.6 cycles apiece, because f32 addition is not associative and
-LLVM may not split a `sum()`. Eight independent accumulators are worth 2.29x at 1024^3 and
-2.98x at the decode shape with the thread count unchanged.
+**The f32 kernel was waiting on an adder.** `cargo bench --bench kernels` runs a serial
+one-accumulator dot product against the two matmuls the engine ships. Medians of three
+release invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight:
+41.56 ms, 1.77 ms, 0.68 ms. At 1024³ the same order holds, at 882.81, 74.23 and 44.03 ms.
+f32 addition is not associative, so a `sum()` over a dot product compiles to one dependency
+chain of `fadd`s at about 2.6 cycles each and LLVM is not allowed to split it; `matmul_nt`
+keeps eight accumulators so that it can. The Q8_0 rung takes the last 2.6x by reading a
+quarter of the weight bytes: at the decode shape it moves 71.4 GB/s of Q8_0 blocks against
+`matmul_nt`'s 101.4 GB/s of f32 and still finishes first, because at batch 1 the weight
+bytes are the work.
 
 **The default thread width is past the optimum for both models.** Forced through
-`INFERRS_DECODE_THREADS`, the 160M model peaks at 4 threads and TinyLlama at 8, so running
-both on all 10 costs them 20% and 36%. Two optima 2x apart on one machine is why nothing in
-the engine acts on this and why `DECODE_MAX_THREADS = 16` stays a cap rather than a tuned
-constant. At its width TinyLlama's gap to llama.cpp closes to 1.04x, which reads as "the
-gap is mostly thread width", not as parity.
+`INFERRS_DECODE_THREADS` at context 831, both peak at 6 of this machine's 10: the 160M runs
+125.4 tok/s at 6 against 104.0 at 10, TinyLlama 43.2 against 32.8. Using every core costs
+them 17% and 24%. The engine does not act on this, because the optimum is not a property of
+the machine — it moved when the matmul changed, and 6 of 10 is not 6 of 128. So
+`DECODE_MAX_THREADS = 16` stays a cap, which keeps a 128-core box from spawning 128 decode
+threads, rather than a tuned constant.
 
-**Token agreement alone is not a correctness gate.** `bench/harness/tokdiff.sh` runs twelve
-greedy prompt/length pairs against the older engine and 9 of 12 match. All three misses are
-near-ties: the oracle's own top-2 gap is 0.024 to 0.029 there and our error on those two
-logits is 0.20 to 0.22, so Q8_0 activation rounding decides them rather than the model.
-What says so is the f32 arm, at 9.0e-7 and 1.3e-6 relative L2 with the argmax agreeing 4
-times out of 4. A wrong rope pairing or KV index would not disappear when the weights do.
+**Token agreement alone is not a correctness gate.** `inferrs compare` scores 3/4 on both
+models, and both misses carry a top-2 logit gap under 0.04, which is the shape a rounding
+difference makes. A wrong rope pairing or a wrong KV index does not look like that, and it
+would not vanish on the f32 arm, where the logits match the older engine to within 1e-5.
 
 ## What it does not do
 
