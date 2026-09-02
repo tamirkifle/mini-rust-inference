@@ -251,3 +251,94 @@ pub fn rows(session: &mut Session, r: &Reference) -> Vec<Row> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Trimmed from a real `llama-completion --verbose-prompt` run against
+    /// Llama-160M. The sampler-chain line is in the fixture on purpose: it
+    /// carries ` -> ` too, and a parser that only splits on the arrow keeps it.
+    const STDERR: &str = "\
+main: number of tokens in prompt = 11
+     1 -> '<s>'
+  9038 -> ' Once'
+  2501 -> ' upon'
+   263 -> ' a'
+   931 -> ' time'
+ 29892 -> ','
+   297 -> ' in'
+   263 -> ' a'
+  2319 -> ' small'
+  5720 -> ' village'
+ 29892 -> ','
+
+sampler chain: logits -> ?penalties -> top-k -> top-p -> temp-ext -> dist
+";
+
+    #[test]
+    fn prompt_ids_come_off_the_verbose_log() {
+        let ids = prompt_tokens(STDERR);
+        assert_eq!(
+            ids,
+            [1, 9038, 2501, 263, 931, 29892, 297, 263, 2319, 5720, 29892]
+        );
+    }
+
+    #[test]
+    fn the_echoed_prompt_and_the_eos_marker_come_off_the_front_and_back() {
+        let out = " Once upon a time, in a small village, a man named John. [end of text]\n";
+        let got = continuation(out, "Once upon a time, in a small village,");
+        assert_eq!(got.as_deref(), Some(" a man named John."));
+    }
+
+    /// A reference that answers something other than a completion has to be
+    /// rejected, not silently compared against the whole of its stdout.
+    #[test]
+    fn output_that_never_echoes_the_prompt_is_not_a_continuation() {
+        assert_eq!(
+            continuation("usage: llama-cli [options]\n", "The capital"),
+            None
+        );
+    }
+
+    fn row(text: &str, margins: &[(f32, usize)]) -> Row {
+        Row {
+            prompt: "p",
+            tokens: vec![],
+            text: text.into(),
+            margins: margins.to_vec(),
+            reference: Err(String::new()),
+        }
+    }
+
+    #[test]
+    fn divergence_is_a_character_index_and_a_short_tail_counts() {
+        assert_eq!(row("abcdef", &[]).diverges_at("abcXef"), Some(3));
+        assert_eq!(row("abcdef", &[]).diverges_at("abcdef"), None);
+        assert_eq!(row("abcdef", &[]).diverges_at("abcd"), Some(4));
+        // Multibyte: the index has to be in characters, or the snippet that
+        // prints from it slices mid-codepoint.
+        assert_eq!(row("héllo", &[]).diverges_at("héllX"), Some(4));
+    }
+
+    /// The margin that explains a flip is the one from the step whose token
+    /// contains the diverging character, not the step before or after it.
+    #[test]
+    fn a_character_index_maps_back_to_the_step_that_wrote_it() {
+        let r = row("abcdefgh", &[(1.0, 2), (0.5, 5), (9.0, 8)]);
+        assert_eq!(r.margin_at(0), Some((0, 1.0)));
+        assert_eq!(r.margin_at(2), Some((1, 0.5)));
+        assert_eq!(r.margin_at(4), Some((1, 0.5)));
+        assert_eq!(r.margin_at(7), Some((2, 9.0)));
+        assert_eq!(r.margin_at(8), None);
+    }
+
+    #[test]
+    fn top_two_gap_finds_the_runner_up_wherever_it_sits() {
+        assert_eq!(top2_gap(&[1.0, 5.0, 4.0, 2.0]), 1.0);
+        assert_eq!(top2_gap(&[5.0, 4.0]), 1.0);
+        assert_eq!(top2_gap(&[4.0, 5.0]), 1.0);
+        assert_eq!(top2_gap(&[3.0, 3.0]), 0.0);
+    }
+}
