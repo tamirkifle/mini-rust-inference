@@ -5,8 +5,10 @@
 mod json;
 
 use inferrs::gguf::{
-    dequantize, dequantize_into, Cursor, DType, Header, Mapping, Metadata, TensorTable,
+    dequantize, dequantize_into, tensor_bytes, Cursor, DType, Header, Mapping, Metadata,
+    TensorTable,
 };
+use inferrs::ops::matmul_q8;
 use json::Golden;
 
 const GOLDENS: &[(&str, &str)] = &[
@@ -46,7 +48,7 @@ fn a_block_decodes_the_way_the_reference_reads_it() {
 fn whole_rows_match_the_reference_decode() {
     let mut seen = 0;
     for (name, model) in GOLDENS {
-        let Some((g, deq, k_in)) = load(name, model) else {
+        let Some((g, deq, _, k_in)) = load(name, model) else {
             continue;
         };
         for row in g.rows() {
@@ -78,7 +80,7 @@ fn whole_rows_match_the_reference_decode() {
 #[test]
 fn the_full_tensor_matches_the_reference_matmul() {
     for (name, model) in GOLDENS {
-        let Some((g, deq, k_in)) = load(name, model) else {
+        let Some((g, deq, _, k_in)) = load(name, model) else {
             continue;
         };
         let sec = g.section("matmul");
@@ -107,8 +109,53 @@ fn the_full_tensor_matches_the_reference_matmul() {
     }
 }
 
+/// The task's own gate: multiply the mapped Q8_0 bytes directly and compare
+/// against dequantizing the same bytes and multiplying in f64. The two disagree
+/// by design — the direct path quantizes the activation to 8 bits — so what is
+/// asserted is the size of the disagreement, not equality.
+#[test]
+fn the_direct_kernel_tracks_the_dequantized_product() {
+    for (name, model) in GOLDENS {
+        let Some((g, deq, raw, k_in)) = load(name, model) else {
+            continue;
+        };
+        let n_out = deq.len() / k_in;
+        let a: Vec<f32> = (0..k_in).map(|j| (j as f64 * 0.01).sin() as f32).collect();
+        let mut got = vec![f32::NAN; n_out];
+        matmul_q8(&a, &raw, &mut got, 1, k_in, n_out);
+
+        // Same reference the golden JSON checks in the test above, so a wrong
+        // one would have to be wrong in both this file and the Python tool.
+        let want: Vec<f64> = deq
+            .chunks_exact(k_in)
+            .map(|row| {
+                row.iter()
+                    .zip(&a)
+                    .map(|(&w, &x)| f64::from(w) * f64::from(x))
+                    .sum()
+            })
+            .collect();
+        for (n, w) in json::nums(g.section("matmul"), "first8").iter().enumerate() {
+            close(want[n], *w, &format!("{name} reference out {n}"));
+        }
+
+        let mag = want.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let err = got
+            .iter()
+            .zip(&want)
+            .map(|(&x, &y)| (f64::from(x) - y).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        eprintln!(
+            "{name}: relative L2 {:.3e} over {n_out} channels",
+            err / mag
+        );
+        assert!(err / mag < 5e-3, "{name}: relative L2 {}", err / mag);
+    }
+}
+
 /// `None` when the model file is absent; `models/` is a gitignored symlink.
-fn load(name: &str, model: &str) -> Option<(Golden, Vec<f32>, usize)> {
+fn load(name: &str, model: &str) -> Option<(Golden, Vec<f32>, Vec<u8>, usize)> {
     let path = format!("models/{model}");
     if !std::path::Path::new(&path).exists() {
         return None;
@@ -127,7 +174,8 @@ fn load(name: &str, model: &str) -> Option<(Golden, Vec<f32>, usize)> {
     assert_eq!(info.offset as f64, json::num(meta, "abs_offset"), "{name}");
     let k_in = json::num(meta, "k_in") as usize;
     assert_eq!(info.dims[0] as usize, k_in, "{name}");
-    Some((g, dequantize(info, &map).unwrap(), k_in))
+    let raw = tensor_bytes(info, &map).unwrap().to_vec();
+    Some((g, dequantize(info, &map).unwrap(), raw, k_in))
 }
 
 fn close(got: f64, want: f64, what: &str) {
