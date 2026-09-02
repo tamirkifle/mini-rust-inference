@@ -242,7 +242,8 @@ and parsing a tensor table, and the page faults land on the first forward pass i
 load time exists at all only on the f32 arm, which has to allocate and fill a second buffer
 before it can start.
 
-The TinyLlama f32 arm is 5.36 GB on a 16 GiB machine and it has been OOM-killed before.
+The TinyLlama f32 arm peaks at 5362 MiB on a 16 GiB machine and it has been OOM-killed
+before.
 These three runs survived with 5.2 GB reclaimable at the start and the watchdog attached; the
 result should not be read as "this configuration is safe to run".
 
