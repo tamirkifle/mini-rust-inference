@@ -144,8 +144,10 @@ done
 | 8 | 170.5 | **53.9** |
 | 10 | 143.9 | 34.4 |
 
-tok/s, median of three. Every point reproduced within 0.6 tok/s except the 160M at t=8,
-where one run of the three read 178.8 against a 170.5 median.
+tok/s, median of three. Nine of the twelve points reproduced within 0.6 tok/s across the
+three runs. The three that did not are all on the 160M model: 2.1 tok/s of spread at t=2,
+1.2 at t=10, and 10.2 at t=8, where one run read 178.8 against a 170.5 median. TinyLlama's
+widest spread at any width was 0.3.
 
 The default width of 10 costs the 160M model 20% against its optimum of
 4 and TinyLlama 36% against its optimum of 8. The two optima are also 2x apart on the
