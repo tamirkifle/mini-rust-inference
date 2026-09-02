@@ -118,3 +118,108 @@ fn argmax(logits: &[f32]) -> u32 {
     }
     best as u32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A logits row with one clear peak, one runner-up and a long thin tail.
+    fn row() -> Vec<f32> {
+        let mut v: Vec<f32> = (0..32).map(|i| -4.0 + (i as f32) * 0.05).collect();
+        v[17] = 6.0;
+        v[3] = 5.0;
+        v
+    }
+
+    #[test]
+    fn rng_matches_an_independent_xorshift() {
+        // The four words a Python transcript of SplitMix64 + xorshift64 gives
+        // for seed 42. Written from the algorithm, not from this crate.
+        let want = [
+            0xFB4D_394F_8EAD_BD08,
+            0x5ECA_1BF6_459A_A472,
+            0x6848_8C8E_0042_CDBA,
+            0x8514_5493_9804_66A1,
+        ];
+        let mut rng = Rng::new(42);
+        for (step, &w) in want.iter().enumerate() {
+            assert_eq!(rng.next_u64(), w, "word {step}");
+        }
+    }
+
+    #[test]
+    fn small_seeds_do_not_draw_near_zero_first() {
+        // Pins the bug the SplitMix64 round exists for: an unscrambled seed
+        // under ~64 gave a first draw below 1e-9, which is not a sample.
+        let mut sum = 0.0;
+        for seed in 0..64 {
+            let r = Rng::new(seed).next_f32();
+            assert!((0.0..1.0).contains(&r), "seed {seed} drew {r}");
+            assert!(r > 1e-4, "seed {seed} drew {r}, which collapses to token 0");
+            sum += r as f64;
+        }
+        let mean = sum / 64.0;
+        assert!(
+            (0.4..0.6).contains(&mean),
+            "mean first draw {mean}, want ~0.5"
+        );
+    }
+
+    #[test]
+    fn temperature_zero_is_greedy_and_ties_go_left() {
+        let mut s = Sampler::greedy();
+        assert_eq!(s.pick(&row()), 17);
+        assert_eq!(s.pick(&[1.0, 3.0, 3.0, 0.0]), 1);
+    }
+
+    #[test]
+    fn one_seed_gives_one_sequence() {
+        let logits = row();
+        let draw = |seed| {
+            let mut s = Sampler::new(1.0, 0, 1.0, seed);
+            (0..20).map(|_| s.pick(&logits)).collect::<Vec<u32>>()
+        };
+        assert_eq!(draw(1234), draw(1234));
+        assert_ne!(draw(1234), draw(5678));
+    }
+
+    #[test]
+    fn top_k_of_one_is_greedy_at_any_temperature() {
+        let logits = row();
+        for temp in [0.1, 1.0, 5.0, 100.0] {
+            let mut s = Sampler::new(temp, 1, 1.0, 9);
+            for _ in 0..20 {
+                assert_eq!(s.pick(&logits), 17, "temperature {temp}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_way_split_lands_near_the_softmax_ratio() {
+        // softmax([1, 0]) is [0.7311, 0.2689]. Over 10k draws the standard
+        // error on the leading share is sqrt(p(1-p)/n) = 0.0044, so 0.015 is
+        // 3.4 sigma: a real bias shows up, sampling noise does not.
+        let mut s = Sampler::new(1.0, 0, 1.0, 20_260_902);
+        let mut lead = 0;
+        for _ in 0..10_000 {
+            lead += u32::from(s.pick(&[1.0, 0.0]) == 0);
+        }
+        let share = f64::from(lead) / 10_000.0;
+        assert!((share - 0.7311).abs() < 0.015, "leading share {share}");
+    }
+
+    #[test]
+    fn top_p_drops_the_tail_and_renormalizes() {
+        // softmax([1, 0, -1]) is [0.6652, 0.2447, 0.0900]. p=0.9 keeps the
+        // first two (0.9099 >= 0.9) and their renormalized split is the same
+        // 0.7311/0.2689 as above.
+        let mut s = Sampler::new(1.0, 0, 0.9, 4);
+        let mut counts = [0u32; 3];
+        for _ in 0..4000 {
+            counts[s.pick(&[1.0, 0.0, -1.0]) as usize] += 1;
+        }
+        assert_eq!(counts[2], 0, "tail token drawn {} times", counts[2]);
+        let share = f64::from(counts[0]) / 4000.0;
+        assert!((share - 0.7311).abs() < 0.03, "leading share {share}");
+    }
+}
