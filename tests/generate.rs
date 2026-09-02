@@ -78,9 +78,8 @@ fn forty_tokens_on_every_model() {
         // fewer position than the run emitted tokens for.
         assert_eq!(r.context, r.prompt + r.decoded - 1, "{name}: {stats}");
         // A floor here would be a throughput claim, and a debug build sharing
-        // ten cores with the other tests in this file reads 0.9 tok/s. What is
-        // worth catching is a dead clock: `Stats` reports 0.0 for a zero
-        // duration.
+        // ten cores with its siblings reads 0.9 tok/s. A dead clock is what is
+        // worth catching: `Stats` reports 0.0 for a zero duration.
         assert!(
             r.prefill_rate > 0.0 && r.decode_rate > 0.0,
             "{name}: {stats}"
@@ -133,11 +132,9 @@ fn greedy_decode_matches_a_hand_rolled_loop() {
 }
 
 /// Greedy token IDs from `mini-rust-inference`, whose own IDs were checked
-/// against llama.cpp. Both engines run Q8_0 weights here, and these two prompts
-/// are ones where the two Q8_0 activation roundings do not flip a near-tie, so
-/// a diff means the arithmetic moved. `bench/harness/tokdiff.sh` runs the wider
-/// suite; see the token-ID section of `bench/FINDINGS.md` for the two prompts
-/// that do flip.
+/// against llama.cpp. Both engines run Q8_0 here, and these two prompts are ones
+/// where the activation roundings do not flip a near-tie, so a diff means the
+/// arithmetic moved. The two prompts that do flip are in `bench/FINDINGS.md`.
 const GOLDEN: [(&str, &str, &str); 2] = [
     (
         MODELS[0],
