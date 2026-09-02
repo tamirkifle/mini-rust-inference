@@ -91,3 +91,39 @@ it off the GPU, greedy, `-t 10` against this engine's default 10. Idle 89.8% to 
 llama.cpp is 1.4x to 2.4x ahead and the gap closes as the model and the context grow. Its
 own spread across three invocations is wider than this engine's: 266 to 395 tok/s at the
 160M short-context point, against 154 to 156 here.
+
+## What I learned
+
+**A bare tok/s figure is unquotable.** Attention is f32 and linear in context, so the 160M
+model loses 23.5% between a 37-token and an 800-token context. The arm that quotes best
+decays worst: quantizing the weights takes work out of the constant term and leaves the
+linear one alone, so the same 763 tokens of context cost 2.60 µs/token on the q8_0 arm
+against 3.34 µs/token on the f32 arm.
+
+**Not dequantizing is worth 4.8x memory, and the load column is a lie.** Q8_0 TinyLlama
+peaks at 1116 MiB against 5362 MiB for the same weights as f32. But `load` at 0.01s is not
+a fast load, it is an absent one: mmapped weights are never touched at startup, so the page
+faults move into the first forward pass. A load time exists only on the f32 arm, which has
+to allocate and fill a second buffer before it can start.
+
+**The kernel ladder is not monotone, and I left the rung that goes down in it.** Cache
+blocking at `TILE = 64` loses to a plain stride-1 triple loop the compiler vectorizes on
+its own: 120 ms against 83 ms at 1024^3, and 7.91 ms against 3.60 ms at the decode shape.
+The 7.6x from rungs two to three is rayon and nothing else, since both run the identical
+loop nest. Three of the four rungs also time `ops::matmul`, which `src/model/` never calls:
+the forward pass goes through `matmul_nt` and `matmul_q8`.
+
+**The default thread width is past the optimum for both models.** Forced through
+`INFERRS_DECODE_THREADS`, the 160M model peaks at 4 threads and TinyLlama at 8, so running
+both on all 10 costs them 20% and 36%. The two optima being 2x apart on one machine is why
+nothing in the engine acts on this and why `DECODE_MAX_THREADS = 16` stays a cap rather
+than a tuned constant. At its preferred width TinyLlama's gap to llama.cpp closes from
+1.40x to 1.04x, which reads as "the gap is mostly thread width", not as parity.
+
+**Token agreement alone is not a correctness gate.** `bench/harness/tokdiff.sh` runs twelve
+greedy prompt/length pairs against the older engine, and 9 of 12 match. All three misses
+are near-ties where the oracle's own top-2 gap is 0.024 to 0.029 and our error on those two
+logits is 0.20 to 0.22, so Q8_0 activation rounding decides them rather than the model.
+What says that is the f32 arm: 9.0e-7 and 1.3e-6 relative L2, argmax agreeing 4 times out
+of 4. A wrong rope pairing or KV index would not disappear when the weights stop being
+quantized.
