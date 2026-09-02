@@ -4,8 +4,8 @@ use rayon::prelude::*;
 
 /// The number of independent accumulators one dot product is split across.
 ///
-/// Eight is two NEON registers' worth, which is what it took to stop the
-/// reduction being latency-bound; see `bench/FINDINGS.md`.
+/// Eight is enough NEON lanes to cover the add latency; `bench/FINDINGS.md`
+/// has what it bought and how that was measured.
 const LANES: usize = 8;
 
 /// `sum(x[p] * y[p])`, accumulated in `LANES` separate chains.
@@ -13,9 +13,11 @@ const LANES: usize = 8;
 /// f32 addition is not associative, so a single accumulator forces one serial
 /// chain of `fadd`s and the compiler cannot legally split it. It vectorized the
 /// multiplies anyway and then unpacked them: `fmul.4s` followed by sixteen
-/// dependent scalar `fadd`s, one per element, at roughly 3 cycles each. Lane
-/// `l` here only ever depends on lane `l`, so the chains run concurrently and
-/// LLVM folds them into `fmla.4s`.
+/// dependent scalar `fadd`s, one per element, about 2.6 cycles each. Lane `l`
+/// here only ever depends on lane `l`, and aarch64 codegen turns the eight into
+/// three vector accumulators, 2 + 4 + 2 wide, one `fadd` apiece per iteration.
+/// Still no `fmla`: contracting `a * b + c` would change the rounding and Rust
+/// does not allow it without `f32::mul_add`.
 fn dot(x: &[f32], y: &[f32]) -> f32 {
     let mut acc = [0.0f32; LANES];
     let (mut xs, mut ys) = (x.chunks_exact(LANES), y.chunks_exact(LANES));
