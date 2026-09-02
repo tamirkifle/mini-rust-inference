@@ -264,3 +264,95 @@ llama.cpp reserved 2213 MiB on TinyLlama against 1069 MiB here, but it defaulted
 context length while this engine was given `--max-seq-len 512`, and the KV cache is sized
 from that. Same for the prefill column in the transcript: the reference prompt is 6 tokens,
 so llama.cpp's prompt-eval timer swings 3.5x across three runs and means nothing.
+
+## Three findings from the old engine
+
+These did not happen here. They happened in `mini-rust-inference`, the 11,073-line
+implementation this repo is a rewrite of, and they are the reason several of the conventions
+in `CLAUDE.md` are phrased the way they are. Nothing in this section was re-measured; the
+first two are not even reproducible here, because this engine has no Q4_0 and no x86 kernel.
+
+### A round-trip test that proved nothing
+
+`dequantize_q4_0` wrote quant byte `j`'s low nibble to element `2j` and its high nibble to
+`2j + 1`. ggml writes them to `j` and `j + 16`:
+
+```c
+/* ggml/src/ggml-quants.c, dequantize_row_q4_0, qk = 32 */
+y[i*qk + j       ] = ((x[i].qs[j] & 0x0F) - 8) * d;
+y[i*qk + j + qk/2] = ((x[i].qs[j] >>   4) - 8) * d;
+```
+
+The output was ggml's values permuted to `[0, 16, 1, 17, ...]`. A real Q4_0 file would have
+loaded without a single error and produced garbage logits. Six read paths carried the bug and
+every test passed, because the test encoder `create_q4_0_block` used the same convention as
+the decoder. That test would have passed for *any* bijection between bytes and elements.
+
+Which is why `tools/gguf_q8_golden.py` in this repo is written from the ggml spec and not
+from this crate, and why the dequant tests compare against its output rather than against a
+Rust encoder. A round-trip proves self-consistency. Only an independently derived vector
+proves conformance. Q4_0 is not implemented here at all, so the specific bug cannot recur,
+but the shape of it can.
+
+### Tests that had never executed anywhere
+
+`src/simd/` and `int8_avx2.rs` were `cfg(target_arch = "x86_64")`. Development was entirely
+on aarch64, where those files do not compile, let alone run, and CI had never run because
+nothing had been pushed. The first job on an x86 cluster failed in seconds:
+
+```
+---- ops::matmul::int8_avx2::tests::dot_handles_i8_min_on_one_side_only ----
+assertion `left == right` failed: a = -127, b = i8::MIN
+  left: -1040384
+ right: 1040384
+```
+
+The kernel rewrote `a*b` as `abs(a) * sign_epi8(b, a)` so `vpmaddubsw` could take an
+unsigned first operand, and `_mm256_sign_epi8` cannot negate `-128`. The documented
+out-of-domain case was `a[k] == b[k] == -128`, read off the ISA and never measured, and it
+was too narrow. Enumerating all 65,536 `(a, b)` pairs against the instruction semantics gave
+exactly 128 wrong ones, and the rule covering exactly those is
+
+> `b[k] == i8::MIN` **and** `a[k] < 0`
+
+`a[k] == -128` alone is fine: `abs` yields `0x80`, which as `u8` is 128, which is what the
+unsigned operand wants. `b[k] == -128` with `a[k] >= 0` is fine because nothing is negated.
+Only the negation breaks. The earlier tests used uniform vectors, so each one exercised a
+single `(a, b)` combination and a whole quadrant of the domain went unchecked.
+
+### A 21x that was retracted
+
+The old README's headline claim was that INT8 beat f32 by 21x at the decode shape
+`[1, 4096] x [4096, 11008]`, 4.7 against 100.6 Gelem/s, "because the weight matrix fits in
+L2 (512 KB INT8 vs 2 MB f32)". An audit re-ran it on a clean clone. The same shape, with not
+one byte of INT8 code changed:
+
+| baseline pairing | f32 | INT8 | ratio |
+|---|---:|---:|:---:|
+| best kernel per dtype | 21.95 | 90.63 | 4.13x |
+| the kernels the INT8 forward path wired up | 21.83 | 20.46 | 0.94x |
+| the committed transposed-view pattern | 0.135 | 20.56 | 150x |
+
+The ratio spans 0.94x to 150x depending only on which f32 kernel you call the baseline, so
+21x was never a property of INT8. It was a property of a comparison. The 150x row is where
+the original number came from: `Tensor::transpose` only rewrote strides, so the matmul's
+contiguity gate called `.contiguous()` inside the timed closure, and `.contiguous()` was a
+per-element closure with a stride dot product and a `Vec::push`, 45,100,288 times, over a
+44 KB-stride gather. 705 to 711 ms of layout fix-up against a 4.1 ms GEMM: 99.4% of the arm
+was work the forward pass never performs.
+
+The stated mechanism was wrong twice over. The matrix is 45 MB as INT8 and 180 MB as f32,
+and the M1 Pro's whole system level cache is 24 MB, so neither fits anything.
+
+Two defensible numbers survived. 4.13x for the memory argument, demonstrated rather than
+asserted: the f32 kernel streamed weights at 43.9 GB/s and the INT8 kernel at 45.3 GB/s, the
+same rate to within 3%, so the throughput advantage is the 4.00x byte advantage plus that
+3%. And 0.94x for the code that actually shipped, where the parallel INT8 kernel reached
+10.2 GB/s, 23% of that ceiling.
+
+What the discipline looks like in practice is unglamorous. It is timing the thing the
+forward pass calls rather than the fastest kernel in the crate, naming the baseline in the
+same sentence as the ratio, and deleting a README row when the number does not survive. The
+audit ended with four retractions out of sixteen claims checked, and the useful part was not
+the retraction. It was finding out that the 21x had been measuring a
+`transpose().contiguous()` that no inference run performs.
