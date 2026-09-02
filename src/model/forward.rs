@@ -39,3 +39,47 @@ impl Buffers {
         }
     }
 }
+
+/// A bound model and the state of one sequence. Prefill and decode are the
+/// same call: `forward` takes the tokens and the absolute position of the
+/// first, so a one-token call is a decode step and nothing branches on it.
+pub struct Model<'a> {
+    weights: Weights<'a>,
+    rope: RopeTable,
+    cache: KvCache,
+    buf: Buffers,
+}
+
+impl<'a> Model<'a> {
+    pub fn load(
+        meta: &Metadata,
+        table: &TensorTable,
+        map: &'a [u8],
+        max_seq: usize,
+    ) -> Result<Self> {
+        Ok(Self::new(Weights::bind(meta, table, map)?, max_seq))
+    }
+
+    /// `max_seq` is clamped to the file's own context length. Both the rope
+    /// table and the KV cache are allocated for it here, once.
+    pub fn new(weights: Weights<'a>, max_seq: usize) -> Self {
+        let c = &weights.config;
+        let max_seq = max_seq.clamp(1, c.context);
+        let rope = RopeTable::new(max_seq, c.heads.head_dim, c.rope_base);
+        let cache = KvCache::new(c.n_layers, max_seq, c.heads);
+        Self {
+            weights,
+            rope,
+            cache,
+            buf: Buffers::default(),
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.weights.config
+    }
+
+    pub fn max_seq(&self) -> usize {
+        self.cache.max_seq()
+    }
+}
