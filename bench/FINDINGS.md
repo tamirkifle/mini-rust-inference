@@ -233,3 +233,34 @@ result should not be read as "this configuration is safe to run".
 Prefill runs the same kernels at m=388 rather than m=1, and the 388-token q8_0 prefill is
 1.24x the 160M model's own single-token decode rate at a comparable context. That is a much
 worse batching payoff than the shape suggests, and I have not looked into why.
+
+## Against llama.cpp on the same files
+
+llama.cpp b8240 from homebrew, same GGUF files, `-ngl 0` to keep it off the GPU, greedy,
+`-t 10`. Three invocations per point, transcript in `bench/results/llamacpp-ref.task23.txt`.
+
+| model | context | inferrs, 10 threads | llama.cpp | ratio |
+|---|---:|---:|---:|---:|
+| Llama-160M | 37 | 155.0 | 365.4 | 2.36x |
+| Llama-160M | 200 | 143.7 | 281.7 | 1.96x |
+| Llama-160M | 800 | 118.6 | 209.9 | 1.77x |
+| TinyLlama-1.1B | 37 | 35.7 | 59.6 | 1.67x |
+| TinyLlama-1.1B | 200 | 34.4 | 56.2 | 1.63x |
+| TinyLlama-1.1B | 800 | 31.9 | 44.6 | 1.40x |
+
+llama.cpp is 1.4x to 2.4x ahead, and the gap closes as the model and the context grow.
+Its own spread is wider than this engine's: 266 to 395 tok/s across three invocations at the
+160M short-context point, against 154 to 156 here.
+
+The thread-width finding above changes two rows. At the width each model actually prefers,
+context 200, this engine reads 179.6 on the 160M model against llama.cpp's 281.7, which is
+1.57x, and 53.9 on TinyLlama against 56.2, which is 1.04x. I did not sweep llama.cpp's
+thread count, so that is this engine at its best width against llama.cpp at a width I picked
+for it. Read the 1.04x as "the remaining gap on the 1.1B model is mostly thread width", not
+as parity.
+
+Peak RSS is not comparable and the transcript's numbers should not be quoted as a win.
+llama.cpp reserved 2213 MiB on TinyLlama against 1069 MiB here, but it defaulted to its own
+context length while this engine was given `--max-seq-len 512`, and the KV cache is sized
+from that. Same for the prefill column in the transcript: the reference prompt is 6 tokens,
+so llama.cpp's prompt-eval timer swings 3.5x across three runs and means nothing.
