@@ -119,6 +119,47 @@ The same 160M file with `--weights f32`, which dequantizes the whole thing at lo
 | q8_0 | 0.01s | 146.8 | 101.5 | 273 MB |
 | f32 | 0.09s | 95.9 | 74.1 | 929 MB |
 
+## Where it agrees with llama.cpp, and where it does not
+
+`inferrs compare` runs four prompts through both engines greedily, off the same GGUF file,
+with llama.cpp forced onto the CPU. It checks the two things llama.cpp will actually hand
+over: the prompt's token ids, which it prints under `--verbose-prompt`, and the generated
+text. Against build 8240 (`d088d5b74`) from homebrew:
+
+```
+$ inferrs compare models/Llama-160M-Chat-v1.Q8_0.gguf --ref /opt/homebrew/bin/llama-completion
+compare  Llama-160M-Chat-v1.Q8_0.gguf
+  reference  /opt/homebrew/bin/llama-completion
+  steps      24 per prompt, greedy, CPU only
+
+  prompt                                   prompt tokens continuation
+  "The capital of France is"               6/6           identical, 96 chars
+  "Once upon a time, in a small village,"  11/11         identical, 93 chars
+  "Question: What is 2 + 2? Answer:"       13/13         identical, 44 chars
+  "The three primary colors are red,"      8/8           diverges at char 18
+
+  "The three primary colors are red," from char 18
+    step 5, our top-2 logit gap there was 0.0137
+    reference   The three primary colors are red, blue, and
+    inferrs    \n\n\nThe three primary colors are red, blue, a
+
+4/4 prompts tokenize identically, 3/4 continuations agree
+```
+
+TinyLlama scores the same 4/4 and 3/4 and diverges on the same prompt, at step 23, with a
+top-2 gap of 0.0362. Both misses are near-ties. A gap of 0.01 to 0.04 logits is inside what
+Q8_0 activation rounding moves, so those two steps are decided by the quantization rather
+than by the model.
+
+That is as close as a direct comparison gets, and it is worth being exact about how close
+that is. llama.cpp emits no generated token ids and no logits, so a logit diff against it
+is not available at any price. The tighter number comes one hop removed: with `--weights
+f32` on both sides, this engine's logits sit 5.8e-7 to 9.4e-6 relative L2 from
+`mini-rust-inference`, an earlier and much larger engine of mine, over 16 decode steps
+across two models and two prompts, with the argmax agreeing 16 times out of 16. That
+engine's own token ids were checked against llama.cpp. The chain holds, but it has a link
+in it, and the link is a program I also wrote.
+
 ## What I learned
 
 **A bare tok/s figure means nothing here.** Attention is f32 and linear in context, so the
