@@ -238,8 +238,10 @@ invocations, medians below, transcript in `bench/results/bench.task23.txt`.
 | TinyLlama-1.1B | q8_0 | 0.01s | 39.0 tok/s | 1069 MiB | 1116 MiB |
 | TinyLlama-1.1B | f32 | 0.92s | 7.9 tok/s | 5331 MiB | 5362 MiB |
 
-Q8_0 direct costs 4.8x less memory than dequantizing to f32 on TinyLlama and 5.1x less on
-the 160M model. The load column is not a speedup, though: the q8_0 load is absent rather
+Read down one column at a time. In the 388-token column, Q8_0 direct costs 4.8x less memory
+than dequantizing to f32 on TinyLlama and 4.3x less on the 160M model; the short-prompt
+column reads 5.0x and 5.1x, because the f32 arm's extra buffer is a fixed cost and the
+prompt-dependent part grows on both arms. The load column is not a speedup, though: the q8_0 load is absent rather
 than fast. Weights are mmapped and never touched at startup, so `load` times opening a file
 and parsing a tensor table, and the page faults land on the first forward pass instead. A
 load time exists at all only on the f32 arm, which has to allocate and fill a second buffer
