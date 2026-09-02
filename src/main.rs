@@ -99,23 +99,23 @@ fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
 /// logit difference from a wrong kernel.
 fn generate(args: &[String]) -> gguf::Result<()> {
     let path = args.first().filter(|a| !a.starts_with('-'));
-    let (Some(path), Some(prompt)) = (path, flag(args, "--prompt")) else {
+    let (Some(path), Some(prompt)) = (path, flag(args, &["--prompt", "-p"])) else {
         return Err(Error::BadConfig("generate wants a model path and --prompt"));
     };
-    let steps = number(args, "-n", 16, "-n wants a token count")?;
+    let steps = number(args, &["-n", "--max-tokens"], 16, "-n wants a token count")?;
 
     let loading = Instant::now();
     let (map, _, meta, table) = open(path)?;
     let tok = Tokenizer::from_metadata(&meta)?;
     let mut weights = Weights::bind(&meta, &table, &map)?;
-    if flag(args, "--weights") == Some("f32") {
+    if flag(args, &["--weights"]) == Some("f32") {
         weights.dequantize();
     }
     let model = Model::new(weights, MAX_SEQ);
     let mut session = Session::new(model, tok, sampler(args)?);
     let load = loading.elapsed();
 
-    let dump_to = flag(args, "--dump-logits");
+    let dump_to = flag(args, &["--dump-logits"]);
     let mut dump = String::new();
     let (ids, mut stats) = session.generate(prompt, steps, &mut |next, logits| {
         // One line per step: the token this distribution produced, then the
@@ -145,27 +145,29 @@ fn generate(args: &[String]) -> gguf::Result<()> {
 fn sampler(args: &[String]) -> gguf::Result<Sampler> {
     const WHY: &str = "--temp, --top-k, --top-p and --seed all want numbers";
     Ok(Sampler::new(
-        number(args, "--temp", 0.0, WHY)?,
-        number(args, "--top-k", 0, WHY)?,
-        number(args, "--top-p", 1.0, WHY)?,
-        number(args, "--seed", 0, WHY)?,
+        number(args, &["--temp", "-t"], 0.0, WHY)?,
+        number(args, &["--top-k"], 0, WHY)?,
+        number(args, &["--top-p"], 1.0, WHY)?,
+        number(args, &["--seed"], 0, WHY)?,
     ))
 }
 
 fn number<T: std::str::FromStr>(
     args: &[String],
-    name: &str,
+    names: &[&str],
     default: T,
     why: &'static str,
 ) -> gguf::Result<T> {
-    match flag(args, name) {
+    match flag(args, names) {
         None => Ok(default),
         Some(v) => v.parse().map_err(|_| Error::BadConfig(why)),
     }
 }
 
-fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
-    let at = args.iter().position(|a| a == name)?;
+/// `names` holds a flag and its aliases, so `-t` and `--temp` cost one entry
+/// rather than one branch.
+fn flag<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
+    let at = args.iter().position(|a| names.contains(&a.as_str()))?;
     args.get(at + 1).map(String::as_str)
 }
 
