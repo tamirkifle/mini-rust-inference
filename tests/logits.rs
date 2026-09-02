@@ -1,0 +1,79 @@
+//! Logits for one prompt against the old engine, which was itself checked
+//! against llama.cpp. Skipped when `models/` is absent.
+//!
+//! The pinned values come from `llm generate <model> --prompt ... -n 1
+//! --weights f32 --dump-logits`, so they carry no quantization error. Ours do:
+//! the Q8_0 kernel quantizes activations, and the whole-vocab max absolute
+//! error against those f32 values measured 0.315 on Llama-160M and 0.205 on
+//! TinyLlama. The old engine's own Q8_0 path sits the same 1.0e-2 relative L2
+//! from its f32 path, so this bound is quantization noise, not a kernel gap.
+
+use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable};
+use inferrs::model::Model;
+use inferrs::tokenizer::Tokenizer;
+
+const PROMPT: &str = "The capital of France is";
+const TOLERANCE: f32 = 0.5;
+
+// (file, argmax, [(token id, reference logit)]).
+const EXPECTED: &[(&str, u32, &[(usize, f32)])] = &[
+    (
+        "Llama-160M-Chat-v1.Q8_0.gguf",
+        3681,
+        &[
+            (3681, 14.0639),
+            (2177, 12.9784),
+            (20103, 11.8982),
+            (6780, 11.3330),
+            (29626, 11.0729),
+        ],
+    ),
+    (
+        "tinyllama-1.1b-chat-v1.0.Q8_0.gguf",
+        3681,
+        &[
+            (3681, 13.3507),
+            (5982, 12.2130),
+            (29901, 10.2914),
+            (29973, 10.2450),
+            (278, 10.1881),
+        ],
+    ),
+];
+
+#[test]
+fn logits_track_the_old_engine() {
+    let mut seen = 0;
+    for &(name, argmax, want) in EXPECTED {
+        let path = format!("models/{name}");
+        if !std::path::Path::new(&path).exists() {
+            continue;
+        }
+        let map = Mapping::open(&path).unwrap();
+        let mut cur = Cursor::new(&map);
+        let header = Header::parse(&mut cur).unwrap();
+        let meta = Metadata::parse(&mut cur, header.metadata_count).unwrap();
+        let table = TensorTable::parse(&mut cur, header.tensor_count, &meta).unwrap();
+        let tokenizer = Tokenizer::from_metadata(&meta).unwrap();
+        let mut model = Model::load(&meta, &table, &map, 512).unwrap();
+
+        let ids = tokenizer.encode(PROMPT, true);
+        let logits = model.forward(&ids, 0);
+        let best = logits
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap()
+            .0;
+        assert_eq!(best as u32, argmax, "{name}: argmax");
+
+        let worst = want
+            .iter()
+            .map(|&(id, r)| (logits[id] - r).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < TOLERANCE, "{name}: top logits off by {worst}");
+        eprintln!("{name}: worst top-5 logit error {worst:.4}");
+        seen += 1;
+    }
+    eprintln!("checked {seen} of {} models", EXPECTED.len());
+}
