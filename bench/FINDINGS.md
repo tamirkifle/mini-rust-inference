@@ -268,6 +268,32 @@ still in `bench/results/kernels.task23.txt`.
 No AVX2 or NEON-intrinsic rung. This machine is aarch64, an x86 rung would never run here,
 and the old engine carried a wrong AVX2 kernel for months for exactly that reason.
 
+### What the lane split cost the test suite
+
+Reordering a sum is a real arithmetic change, so `matmul_nt` is no longer bit-identical to a
+naive dot product and the two unit tests that asserted it had to go. Picking a tolerance by
+running the test and taking a number that passes is how a bound stops being a gate, so the
+replacement is derived instead.
+
+Recursive summation of k products has error at most `g(k) * sum|x_p y_p|`, with
+`g(k) = k*u / (1 - k*u)` and `u = 2^-24` the f32 unit roundoff (Higham, *Accuracy and
+Stability of Numerical Algorithms*, 2nd ed, §3.1). Splitting into LANES chains of k/LANES
+each only lowers the constant, to `g(k/LANES + LANES - 1)`, so `g(k)` bounds both kernels.
+Each carries its own error against the exact product, so their difference is at most
+`2*g(k)`, and `2*g(k) < 2*k*u = k * f32::EPSILON` while `k*u` stays small. The tests assert
+that, scaled per output by `sum|a_p w_p|`.
+
+The bound is loose by construction: it is the worst case over adversarial rounding, and the
+observed error on the five shapes tested is 0.15% to 1% of it. It catches a kernel that
+drops or double-counts terms, which lands three to four orders of magnitude above the bound.
+It would not catch a change that made the kernel 30x less accurate while still summing the
+right products. Nothing in the suite catches that.
+
+What did *not* need replacing is the property `bench/harness/tokdiff.sh` rests on. Rayon
+splits output rows and never the lanes inside one, so a dot product sums in the same order
+however many threads take the row, and `the_result_does_not_move_with_thread_count` pins
+that directly by running the same product in a 1-thread and an 8-thread pool.
+
 ## Load, prefill and peak resident set
 
 `bench/harness/bench.sh` per model per weight arm: a 6-token prompt with `-n 32` for load
