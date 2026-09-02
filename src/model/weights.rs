@@ -71,7 +71,7 @@ pub struct Layer<'a> {
 
 pub struct Weights<'a> {
     pub config: Config,
-    pub embed: Linear<'a>,
+    pub token_embd: Linear<'a>,
     pub layers: Vec<Layer<'a>>,
     pub out_norm: Vec<f32>,
     lm_head: Option<Linear<'a>>,
@@ -108,7 +108,7 @@ impl<'a> Weights<'a> {
             None => None,
         };
         Ok(Self {
-            embed: Linear::bind(table, map, "token_embd.weight", [embed, vocab])?,
+            token_embd: Linear::bind(table, map, "token_embd.weight", [embed, vocab])?,
             out_norm: norm(table, map, "output_norm.weight", embed)?,
             config,
             layers,
@@ -117,7 +117,7 @@ impl<'a> Weights<'a> {
     }
 
     pub fn lm_head(&self) -> &Linear<'a> {
-        self.lm_head.as_ref().unwrap_or(&self.embed)
+        self.lm_head.as_ref().unwrap_or(&self.token_embd)
     }
 }
 

@@ -57,7 +57,12 @@ fn every_tensor_a_llama_needs_is_bound() {
             "{}",
             m.file
         );
-        assert_eq!(std::ptr::eq(w.lm_head(), &w.embed), m.tied, "{}", m.file);
+        assert_eq!(
+            std::ptr::eq(w.lm_head(), &w.token_embd),
+            m.tied,
+            "{}",
+            m.file
+        );
         seen += 1;
     }
     eprintln!("bound {seen} of {} models", MODELS.len());
@@ -74,7 +79,7 @@ fn a_file_without_an_output_weight_reuses_the_embedding() {
     assert!(table.get("output.weight").is_none());
     let w = Weights::bind(&meta, &table, &map).unwrap();
     let head = w.lm_head();
-    assert!(std::ptr::eq(head, &w.embed));
+    assert!(std::ptr::eq(head, &w.token_embd));
     assert_eq!((head.k_in, head.n_out), (576, 49152));
 }
 
