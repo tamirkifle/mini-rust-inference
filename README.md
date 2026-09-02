@@ -27,28 +27,26 @@ in the text is the 160M model, not the engine.
 
 ## What it is
 
-Twelve areas, and they add up to the 2,342 above.
+In the order a prompt moves through them:
 
-- `src/gguf/`, 485 lines. mmap, header, metadata KV, tensor table, F32/F16/Q8_0 dequant.
-- `src/model/`, 352 lines. Binds tensor names to weights, runs the block and the forward.
-- `src/main.rs`, 294 lines. Argument parsing and the four subcommands.
-- `src/bench.rs`, 249 lines. Host probe, context sweep, and the report `inferrs bench`
-  prints.
-- `src/compare.rs`, 197 lines. Drives llama.cpp over the same prompts and says where the
-  two engines part company.
-- `src/tokenizer.rs`, 194 lines. SentencePiece BPE built out of the GGUF metadata, so there
-  is no vocab file to ship or to get out of sync.
-- `src/ops/`, 170 lines. rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and
-  Q8_0 weights against an f32 activation without dequantizing first.
-- `src/session.rs`, 129 lines. The decode loop that carries the KV cache between steps.
-- `src/attention/`, 125 lines. Grouped-query attention over an f32 KV cache, one
-  implementation, no fast path.
-- `src/sampling.rs`, 87 lines. Greedy, temperature, top-k, top-p.
-- `src/threads.rs`, 50 lines. The capped rayon pool that decode runs in.
-- `src/lib.rs`, 10 lines.
+- `src/gguf/`. mmap, header, metadata KV, tensor table, F32/F16/Q8_0 dequant.
+- `src/tokenizer.rs`. SentencePiece BPE built out of the GGUF metadata, so there is no vocab
+  file to ship or to get out of sync.
+- `src/model/`. Binds tensor names to weights, runs the block and the forward.
+- `src/ops/`. rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and Q8_0 weights
+  against an f32 activation without dequantizing first.
+- `src/attention/`. Grouped-query attention over an f32 KV cache, one implementation, no
+  fast path.
+- `src/session.rs`. The decode loop that carries the KV cache between steps.
+- `src/sampling.rs`. Greedy, temperature, top-k, top-p.
 
-446 of those lines, 19% of the crate, are `bench` and `compare`: the two subcommands that
-measure the other 1,896. That split is deliberate, and the next section is why.
+The rest is the tooling around that path:
+
+- `src/main.rs`. Argument parsing and the four subcommands.
+- `src/bench.rs`. Host probe, context sweep, and the report `inferrs bench` prints.
+- `src/compare.rs`. Drives llama.cpp over the same prompts and says where the two engines
+  part company.
+- `src/threads.rs`. The capped rayon pool that decode runs in.
 
 ## Why I built it
 
