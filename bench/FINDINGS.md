@@ -205,3 +205,31 @@ shipped f32 path, and a rung for `matmul_nt` is the obvious thing missing from i
 
 No AVX2 or NEON-intrinsic rung. This machine is aarch64, an x86 rung would never run here,
 and the old engine carried a wrong AVX2 kernel for months for exactly that reason.
+
+## Load, prefill and peak resident set
+
+`bench/harness/bench.sh` per model per weight arm: a 6-token prompt with `-n 32` for load
+and decode, then the 388-token prompt with `-n 1` so the wall clock is prefill. Three
+invocations, medians below, transcript in `bench/results/bench.task23.txt`.
+
+| model | weights | load | prefill (388 tok) | peak RSS, short | peak RSS, 388 tok |
+|---|---|---:|---:|---:|---:|
+| Llama-160M | q8_0 | 0.00s | 192.3 tok/s | 156 MiB | 197 MiB |
+| Llama-160M | f32 | 0.08s | 54.0 tok/s | 800 MiB | 840 MiB |
+| TinyLlama-1.1B | q8_0 | 0.01s | 39.0 tok/s | 1069 MiB | 1116 MiB |
+| TinyLlama-1.1B | f32 | 0.92s | 7.9 tok/s | 5331 MiB | 5362 MiB |
+
+Q8_0 direct costs 4.8x less memory than dequantizing to f32 on TinyLlama and 5.1x less on
+the 160M model, and 4.9x less on load time is the wrong way to say it: the q8_0 load is not
+faster, it is absent. The weights are mmapped and never touched at startup, so `load`
+measures opening a file and parsing a tensor table, and the page faults are charged to the
+first forward pass instead. The f32 arm is where a load time exists at all, because that arm
+has to allocate and fill a second buffer.
+
+The TinyLlama f32 arm is 5.36 GB on a 16 GiB machine and it has been OOM-killed before.
+These three runs survived with 5.2 GB reclaimable at the start and the watchdog attached; the
+result should not be read as "this configuration is safe to run".
+
+Prefill runs the same kernels at m=388 rather than m=1, and the 388-token q8_0 prefill is
+1.24x the 160M model's own single-token decode rate at a comparable context. That is a much
+worse batching payoff than the shape suggests, and I have not looked into why.
