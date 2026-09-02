@@ -151,6 +151,12 @@ top-2 gap of 0.0362. Both misses are near-ties. A gap of 0.01 to 0.04 logits is 
 Q8_0 activation rounding moves, so those two steps are decided by the quantization rather
 than by the model.
 
+Which prompt misses is a property of the file, not of the engine. A second Q8_0
+quantization of the same base model, same shapes and same block layout but different
+tensor bytes, scores 4/4 and 3/4 as well and misses on `"The capital of France is"`
+instead, at a gap of 0.0407. Near-ties are where two Q8_0 files disagree with each other,
+never mind with llama.cpp.
+
 That is as close as a direct comparison gets, and it is worth being exact about how close
 that is. llama.cpp emits no generated token ids and no logits, so a logit diff against it
 is not available at any price. The tighter number comes one hop removed: with `--weights
