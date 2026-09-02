@@ -11,8 +11,8 @@ use inferrs::ops::{matmul_nt, matmul_q8};
 
 /// Rung 1. Every rung reads the weight in GGUF's `[n, k]` order, so the
 /// baseline is a plain dot product per output: stride 1 on both operands, one
-/// thread, no blocking. Cache blocking used to be a rung and lost to this by
-/// 1.4x at 1024^3, which is written up in `bench/FINDINGS.md`.
+/// thread. Two cache-blocked rungs used to sit here and both lost to the loop
+/// they were blocking; `bench/FINDINGS.md` has the numbers.
 fn naive(a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
     for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
         for (o, wrow) in crow.iter_mut().zip(w.chunks_exact(k)) {
