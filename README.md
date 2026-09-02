@@ -95,17 +95,15 @@ own spread across three invocations is wider than this engine's: 266 to 395 tok/
 
 ## What I learned
 
-**A bare tok/s figure means nothing here.** Attention is f32 and linear in context, so the 160M
-model loses 23.5% between a 37-token and an 800-token context. The arm that quotes best
-decays worst: quantizing the weights takes work out of the constant term and leaves the
-linear one alone, so the same 763 tokens of context cost 2.60 µs/token on the q8_0 arm
-against 3.34 µs/token on the f32 arm.
+**A bare tok/s figure means nothing here.** Attention is f32 and linear in context, so the
+arm that quotes best in the first table is also the one that decays worst. Quantizing the
+weights takes work out of the constant term and leaves the linear one alone: the same 763
+tokens of context cost 2.60 µs/token on the q8_0 arm against 3.34 µs/token on the f32 arm.
 
-**Not dequantizing is worth 4.8x memory, and the load column measures nothing.** Q8_0 TinyLlama
-peaks at 1116 MiB against 5362 MiB for the same weights as f32. But `load` at 0.01s is not
-a fast load, it is an absent one: mmapped weights are never touched at startup, so the page
-faults move into the first forward pass. A load time exists only on the f32 arm, which has
-to allocate and fill a second buffer before it can start.
+**Not dequantizing is worth 4.8x memory, and the load column measures nothing.** `load` at
+0.01s is not a fast load, it is an absent one: mmapped weights are never touched at
+startup, so the page faults land in the first forward pass instead. A load time exists at
+all only on the f32 arm, which has to allocate and fill a second buffer before it starts.
 
 **The kernel ladder is not monotone, and I left the rung that goes down in it.** Cache
 blocking at `TILE = 64` loses to a plain stride-1 triple loop the compiler vectorizes on
@@ -116,18 +114,17 @@ the forward pass goes through `matmul_nt` and `matmul_q8`.
 
 **The default thread width is past the optimum for both models.** Forced through
 `INFERRS_DECODE_THREADS`, the 160M model peaks at 4 threads and TinyLlama at 8, so running
-both on all 10 costs them 20% and 36%. The two optima being 2x apart on one machine is why
-nothing in the engine acts on this and why `DECODE_MAX_THREADS = 16` stays a cap rather
-than a tuned constant. At its preferred width TinyLlama's gap to llama.cpp closes from
-1.40x to 1.04x, which reads as "the gap is mostly thread width", not as parity.
+both on all 10 costs them 20% and 36%. Two optima 2x apart on one machine is why nothing in
+the engine acts on this and why `DECODE_MAX_THREADS = 16` stays a cap rather than a tuned
+constant. At its width TinyLlama's gap to llama.cpp closes to 1.04x, which reads as "the
+gap is mostly thread width", not as parity.
 
 **Token agreement alone is not a correctness gate.** `bench/harness/tokdiff.sh` runs twelve
-greedy prompt/length pairs against the older engine, and 9 of 12 match. All three misses
-are near-ties where the oracle's own top-2 gap is 0.024 to 0.029 and our error on those two
+greedy prompt/length pairs against the older engine and 9 of 12 match. All three misses are
+near-ties: the oracle's own top-2 gap is 0.024 to 0.029 there and our error on those two
 logits is 0.20 to 0.22, so Q8_0 activation rounding decides them rather than the model.
-What says that is the f32 arm: 9.0e-7 and 1.3e-6 relative L2, argmax agreeing 4 times out
-of 4. A wrong rope pairing or KV index would not disappear when the weights stop being
-quantized.
+What says so is the f32 arm, at 9.0e-7 and 1.3e-6 relative L2 with the argmax agreeing 4
+times out of 4. A wrong rope pairing or KV index would not disappear when the weights do.
 
 ## What it does not do
 
@@ -148,8 +145,7 @@ quantized.
 
 The scripts in `bench/harness/` produced every table above and each writes its transcript
 into `bench/results/`. They refuse to run below 70% idle, read CPU from `top -l 2` rather
-than `ps`, and alternate A/B arms instead of running three of one and then three of the
-other.
+than `ps`, and alternate A/B arms instead of running three of one and then three of the other.
 
 ```
 bench/harness/context-sweep.sh Llama-160M-Chat-v1.Q8_0.gguf "160M q8" q8 32 195 395 795
@@ -173,11 +169,10 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Rust 1.85, no build script, no features. 105 tests, of which the ones that need a GGUF skip
+Rust 1.85, no build script, no features. 105 tests, of which the ones needing a GGUF skip
 themselves when `models/` is absent, which is what CI does on ubuntu and macos-14. The model
-files are not in the repo: `models/` is a gitignored symlink to wherever you keep them, and
-the three used here are Llama-160M-Chat-v1, TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all
-Q8_0 from Hugging Face.
+files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
+TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
 
 ## License
 
