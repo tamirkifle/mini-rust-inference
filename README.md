@@ -244,9 +244,17 @@ target/release/inferrs bench llama-160m-chat-v1.q8_0.gguf --repeat 3 -n 64
 target/release/inferrs compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
 ```
 
-The transcripts above name `models/`, which is a gitignored symlink to my own copies, so
-the paths differ but the files do not. The second command needs a llama.cpp build on your
-PATH; `brew install llama.cpp` is where mine came from.
+I ran exactly that in a fresh clone. It read 154.3, 142.0 and 104.1 tok/s at the three
+contexts against the 146.8, 135.6 and 101.5 in the table above, on a laptop that happened
+to be quieter. That difference is the machine, and it is why the table is a median of
+three.
+
+Two things about that download. The transcripts above name `models/`, a gitignored symlink
+to my own copies, so the paths differ. And the file behind the URL is a different Q8_0
+quantization of the same base model: same tensor shapes and same block layout, so the
+throughput table holds, but the tensor bytes are not mine, so `compare` misses on a
+different prompt. The second command also needs a llama.cpp build on your PATH;
+`brew install llama.cpp` is where mine came from.
 
 Neither command checks whether your machine is busy. The spread column is how you find out
 that it was. The two figures above that these commands do not cover are the kernel ladder,
