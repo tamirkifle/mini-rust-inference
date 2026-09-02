@@ -77,8 +77,12 @@ fn forty_tokens_on_every_model() {
         // The token sampled last is never fed back, so the cache holds one
         // fewer position than the run emitted tokens for.
         assert_eq!(r.context, r.prompt + r.decoded - 1, "{name}: {stats}");
+        // A floor here would be a throughput claim, and a debug build sharing
+        // ten cores with the other tests in this file reads 0.9 tok/s. What is
+        // worth catching is a dead clock: `Stats` reports 0.0 for a zero
+        // duration.
         assert!(
-            r.prefill_rate > 1.0 && r.decode_rate > 1.0,
+            r.prefill_rate > 0.0 && r.decode_rate > 0.0,
             "{name}: {stats}"
         );
         assert!((50.0..4000.0).contains(&r.rss_mb), "{name}: {stats}");
