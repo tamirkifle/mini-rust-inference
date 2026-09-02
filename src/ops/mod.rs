@@ -2,10 +2,12 @@
 
 mod elementwise;
 mod matmul;
+mod matmul_q8;
 mod rope;
 
 pub use elementwise::{rmsnorm, silu, softmax, swiglu};
 
 pub use matmul::matmul;
+pub use matmul_q8::matmul_q8;
 
 pub use rope::RopeTable;

@@ -9,6 +9,7 @@ mod mmap;
 mod tensor;
 
 pub use dequant::{dequantize, dequantize_into, tensor_bytes};
+pub(crate) use dequant::{Q8_BYTES, Q8_ELEMS};
 pub use f16::f16_to_f32;
 pub use header::{Cursor, Header};
 pub use metadata::{Metadata, Value};

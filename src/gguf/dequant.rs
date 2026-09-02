@@ -3,8 +3,8 @@ use super::{f16_to_f32, DType, Error, Result, TensorInfo};
 /// ggml's `block_q8_0` is `{ ggml_half d; int8_t qs[32]; }` — 34 bytes for 32
 /// values, blocks laid consecutively along ne[0]. Element `i` of a block is
 /// `qs[i] * d`, with `d` widened to f32 before the multiply.
-const Q8_ELEMS: usize = 32;
-const Q8_BYTES: usize = 34;
+pub(crate) const Q8_ELEMS: usize = 32;
+pub(crate) const Q8_BYTES: usize = 34;
 
 pub fn tensor_bytes<'a>(info: &TensorInfo, map: &'a [u8]) -> Result<&'a [u8]> {
     let start = info.offset as usize;
