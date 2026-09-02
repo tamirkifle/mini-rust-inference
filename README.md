@@ -42,8 +42,9 @@ repetition is the 160M model, not the engine.
 Three goals, in the order I cared about them.
 
 Run a real model end to end with no ML dependencies, on files I did not produce. The parser
-reads what llama.cpp writes, and correctness is a token and logit diff against a
-known-good engine rather than against my own encoder.
+reads what llama.cpp writes, and the correctness gate is a token and logit diff against
+`mini-rust-inference`, an earlier and much larger engine of mine whose own token IDs were
+checked against llama.cpp.
 
 Keep it inside the machine's memory by never dequantizing at load. Weights stay Q8_0 and
 mmapped and the matmul reads them in place. `--weights f32` exists to make that decision
