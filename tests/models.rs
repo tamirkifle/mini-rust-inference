@@ -1,7 +1,7 @@
 //! Header counts for the three files in `models/`, against what llama.cpp
 //! reports. Skipped when they are absent; models/ is a gitignored symlink.
 
-use inferrs::gguf::{Cursor, Header, Mapping, Metadata, Value};
+use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable, Value};
 
 // Tensor count, metadata count, read off `llm <model> --tensors`.
 const EXPECTED: &[(&str, u64, u64)] = &[
@@ -92,4 +92,65 @@ fn tinyllama_reads_as_a_22_layer_llama() {
     for (k, v) in meta.iter() {
         eprintln!("{k} = {v}");
     }
+}
+
+/// The fixtures under `tests/data` come from `tools/gguf_tensor_table.py`, which
+/// reads the spec and not this crate. Names, dtypes and shapes were also diffed
+/// against `llm --tensors` in the old repo; offsets it does not print, so those
+/// rest on the data section being gapless and ending at the file size.
+#[test]
+fn the_tensor_table_matches_the_recorded_dump() {
+    for &(name, count, _) in EXPECTED {
+        let path = format!("models/{name}");
+        if !std::path::Path::new(&path).exists() {
+            continue;
+        }
+        let want = std::fs::read_to_string(format!("tests/data/{name}.tensors")).unwrap();
+        let map = Mapping::open(&path).unwrap();
+        let mut cur = Cursor::new(&map);
+        let header = Header::parse(&mut cur).unwrap();
+        let meta = Metadata::parse(&mut cur, header.metadata_count).unwrap();
+        let table = TensorTable::parse(&mut cur, header.tensor_count, &meta).unwrap();
+        assert_eq!(table.len() as u64, count, "{name}");
+
+        let mut got: Vec<String> = table
+            .iter()
+            .map(|t| {
+                let dims: Vec<String> = t.dims.iter().map(|d| d.to_string()).collect();
+                format!(
+                    "{} {} [{}] {}\n",
+                    t.name,
+                    t.dtype.name(),
+                    dims.join(","),
+                    t.offset
+                )
+            })
+            .collect();
+        got.sort();
+        assert_eq!(got.concat(), want, "{name}");
+    }
+}
+
+/// Every byte of the file after the table belongs to exactly one tensor. A wrong
+/// alignment or a wrong block size shows up here as a gap or an overlap.
+#[test]
+fn the_data_section_is_gapless() {
+    let path = "models/Llama-160M-Chat-v1.Q8_0.gguf";
+    if !std::path::Path::new(path).exists() {
+        return;
+    }
+    let map = Mapping::open(path).unwrap();
+    let mut cur = Cursor::new(&map);
+    let header = Header::parse(&mut cur).unwrap();
+    let meta = Metadata::parse(&mut cur, header.metadata_count).unwrap();
+    let table = TensorTable::parse(&mut cur, header.tensor_count, &meta).unwrap();
+
+    let mut spans: Vec<(u64, u64)> = table.iter().map(|t| (t.offset, t.byte_len())).collect();
+    spans.sort_unstable();
+    let mut next = table.data_start();
+    for (start, len) in spans {
+        assert_eq!(start, next);
+        next = start + len;
+    }
+    assert_eq!(next, map.len() as u64);
 }
