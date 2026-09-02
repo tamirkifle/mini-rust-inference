@@ -109,8 +109,8 @@ all only on the f32 arm, which has to allocate and fill a second buffer before i
 blocking at `TILE = 64` loses to a plain stride-1 triple loop the compiler vectorizes on
 its own: 120 ms against 83 ms at 1024^3, and 7.91 ms against 3.60 ms at the decode shape.
 The 7.6x from rungs two to three is rayon and nothing else, since both run the identical
-loop nest. Three of the four rungs also time `ops::matmul`, which `src/model/` never calls:
-the forward pass goes through `matmul_nt` and `matmul_q8`.
+loop nest. Three of the four rungs time f32 code `src/model/` never calls. Only the q8_0
+rung is a kernel the forward pass runs; its f32 path is `matmul_nt`, which no rung times.
 
 **The default thread width is past the optimum for both models.** Forced through
 `INFERRS_DECODE_THREADS`, the 160M model peaks at 4 threads and TinyLlama at 8, so running
