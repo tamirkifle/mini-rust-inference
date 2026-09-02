@@ -36,10 +36,10 @@ fn rate(n: usize, d: Duration) -> f64 {
 
 impl fmt::Display for Stats {
     /// Prefill on a short prompt measures first-touch page faults on the mapped
-    /// weights more than throughput: the old engine read 3.15 tok/s for a
-    /// 13-token prompt and 60.2 for a 388-token one, same binary. And decode
-    /// rate is meaningless without its context, since attention is O(context)
-    /// and the 162M model drops 44% from a 38- to an 806-token one. Hence the
+    /// weights more than throughput: one 6-token prompt reads 36.2 tok/s on a
+    /// cold run and 180.1 on the next, same binary. And decode rate is
+    /// meaningless without its context, since attention is O(context) and the
+    /// 160M model loses 30.9% of it between context 95 and 831. Hence the
     /// trailing `at context N`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "load     {:.2}s", self.load.as_secs_f64())?;
