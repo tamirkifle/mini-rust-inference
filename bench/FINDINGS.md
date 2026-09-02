@@ -75,3 +75,43 @@ off-by-one in the position bookkeeping still produces fluent text.
 Sampling is out of scope for this gate. It compares greedy runs only, on one machine, and
 neither engine is llama.cpp. The old one's agreement with llama.cpp is what makes it an
 oracle here, and that agreement was measured on its own suite, not on these prompts.
+
+## Decode against context, and what quantizing the weights did to it
+
+Three invocations per point, weight arms alternated per context length so a drift in machine
+state cannot land on one of them. Transcripts in
+`bench/results/context-sweep.160m.task23.txt` and `context-sweep.tinyllama.task23.txt`. Idle
+sat between 91.9% and 94.7% across these runs; the harness refuses below 70%.
+
+```
+FLAGS="--weights f32" bench/harness/context-sweep.sh \
+  Llama-160M-Chat-v1.Q8_0.gguf "160M f32" f32 32 195 395 795
+```
+
+| model | weights | ctx 37 | ctx 200 | ctx 400 | ctx 800 | falloff |
+|---|---|---:|---:|---:|---:|---:|
+| Llama-160M | q8_0 | 155.0 | 143.7 | 132.6 | 118.6 | -23.5% |
+| Llama-160M | f32 | 48.8 | 46.2 | 45.1 | 43.4 | -11.1% |
+| TinyLlama-1.1B | q8_0 | 35.7 | 34.4 | 33.5 | 31.9 | -10.6% |
+
+tok/s, median of three, min and max within 1.5% of the median at every point.
+
+So a bare throughput number is worthless here, and the arm that quotes best is the arm that
+decays worst. The percentages disagree; the underlying cost does not. Divide the added
+milliseconds per token by the 763 tokens of context between the first column and the last:
+
+| model | weights | ms/tok at ctx 37 | ms/tok at ctx 800 | µs per context token |
+|---|---|---:|---:|---:|
+| Llama-160M | q8_0 | 6.45 | 8.43 | 2.60 |
+| Llama-160M | f32 | 20.49 | 23.04 | 3.34 |
+| TinyLlama-1.1B | q8_0 | 28.01 | 31.35 | 4.38 |
+
+Those three slopes span 1.7x while the base costs span 4.3x. Attention is f32 in every arm
+and linear in context, so quantizing the weights takes work out of the constant term and
+leaves the linear one where it was. The 160M Q8_0 arm is 3.18x faster than its f32 arm at a
+37-token context and 2.73x faster at 800, and the shrinking multiple is the same fact as the
+steeper falloff.
+
+The old engine measured 44% and 24% for these two arms rather than 23.5% and 11.1%. Same
+direction, roughly half the magnitude, on a different attention implementation. I did not
+chase the difference.
