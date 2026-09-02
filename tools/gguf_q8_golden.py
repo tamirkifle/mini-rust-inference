@@ -6,6 +6,8 @@ Written from the ggml spec, NOT from the Rust crate: block_q8_0 is
 along ne[0] (the fastest-varying / input dimension).
 
 Produces a golden vector for the Rust side to be checked against.
+
+Needs numpy; nothing else outside the standard library.
 """
 import struct, sys, json
 import numpy as np

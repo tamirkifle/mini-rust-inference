@@ -6,6 +6,8 @@ tests/data are not produced by the crate they gate. Offsets printed here are
 absolute: data_start + the file's own relative offset.
 
     tools/gguf_tensor_table.py models/foo.gguf > tests/data/foo.gguf.tensors
+
+That reader pulls in numpy, so this script needs it too.
 """
 import sys
 
