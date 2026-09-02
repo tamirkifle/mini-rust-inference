@@ -21,9 +21,14 @@ done
 | model | weights | rel L2 | max abs logit error | argmax |
 |---|---|---:|---:|---|
 | Llama-160M | q8 | 9.15e-3 | 0.315 | 3681, agrees |
-| Llama-160M | f32 | 9.00e-7 | 3.53e-5 | 3681, agrees |
+| Llama-160M | f32 | 1.00e-6 | 3.34e-5 | 3681, agrees |
 | TinyLlama-1.1B | q8 | 8.45e-3 | 0.205 | 3681, agrees |
-| TinyLlama-1.1B | f32 | 1.30e-6 | 3.15e-5 | 3681, agrees |
+| TinyLlama-1.1B | f32 | 1.69e-6 | 3.67e-5 | 3681, agrees |
+
+The f32 rows read 9.00e-7 and 1.30e-6 before `matmul_nt` split its dot product across eight
+accumulators. The q8 rows did not move by a single digit, because that path never calls
+`matmul_nt`; only the f32 arm changed, and only in the direction a reordered sum against a
+serially-summed reference would.
 
 The f32 arms land four orders of magnitude closer than the quantized ones, which is what
 says the difference is quantization and not arithmetic. Rope pairing, the rmsnorm epsilon,
