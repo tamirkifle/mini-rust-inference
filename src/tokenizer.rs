@@ -12,6 +12,7 @@ const SCORES: &str = "tokenizer.ggml.scores";
 const TYPES: &str = "tokenizer.ggml.token_type";
 
 const CONTROL: u32 = 3;
+const BYTE: u32 = 6;
 
 pub struct Tokenizer {
     tokens: Vec<String>,
@@ -158,6 +159,36 @@ impl Tokenizer {
         }
     }
 
+    /// Appends one token's text: `▁` becomes a space, a `<0xHH>` token becomes
+    /// that byte, and a control token contributes nothing. It appends bytes
+    /// rather than chars because 0x80..=0xFF as a char would re-encode to two.
+    pub fn push_bytes(&self, id: u32, out: &mut Vec<u8>) {
+        let kind = self.kinds.get(id as usize).copied().unwrap_or(1);
+        let Some(text) = self.token(id) else { return };
+        if kind == CONTROL {
+            return;
+        }
+        if kind == BYTE {
+            if let Some(byte) = byte_token(text) {
+                out.push(byte);
+                return;
+            }
+        }
+        out.extend_from_slice(text.replace('\u{2581}', " ").as_bytes());
+    }
+
+    /// The dummy prefix is left in, so a prompt decodes with a leading space.
+    /// That is also how llama.cpp prints a continuation, which is what the
+    /// decode loop needs.
+    pub fn decode(&self, ids: &[u32]) -> String {
+        let mut bytes = Vec::new();
+        for &id in ids {
+            self.push_bytes(id, &mut bytes);
+        }
+        // A generation can stop mid-character, so a bad tail is expected here.
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
     /// An unmatched piece becomes one `<0xHH>` token per byte. It is always a
     /// single character, since a merge is only ever offered when it is in vocab.
     fn push_piece(&self, piece: &str, out: &mut Vec<u32>) {
@@ -176,6 +207,11 @@ fn array<'a>(meta: &'a Metadata, key: &'static str) -> Result<&'a [Value]> {
     meta.get(key)
         .and_then(Value::as_array)
         .ok_or(Error::MissingKey(key))
+}
+
+fn byte_token(text: &str) -> Option<u8> {
+    let hex = text.strip_prefix("<0x")?.strip_suffix('>')?;
+    u8::from_str_radix(hex, 16).ok()
 }
 
 fn id_key(meta: &Metadata, key: &'static str) -> Result<u32> {
