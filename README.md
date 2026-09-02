@@ -55,57 +55,69 @@ measure the other 1,896. That split is deliberate, and the next section is why.
 Three goals, in the order I cared about them.
 
 Run a real model end to end with no ML dependencies, on files I did not produce. The parser
-reads what llama.cpp writes, and the correctness gate is a token and logit diff against
-`mini-rust-inference`, an earlier and much larger engine of mine whose own token IDs were
-checked against llama.cpp.
+reads what llama.cpp writes, and `inferrs compare` puts the two engines side by side on the
+same file.
 
 Keep it inside the machine's memory by never dequantizing at load. Weights stay Q8_0 and
 mmapped and the matmul reads them in place. `--weights f32` exists to make that decision
 measurable, not because anything needs it.
 
-Measure honestly enough that the numbers survive being checked later: a median of three
-invocations, the machine's idle fraction alongside, and the context length quoted next to
-every throughput figure. Full reasoning in `bench/FINDINGS.md`, including the parts that
-came out worse than expected.
+Measure honestly enough that the numbers survive being checked later. That is why measuring
+is a subcommand and not a script I ran once: `inferrs bench --repeat 3` prints a median and
+a spread, and every throughput number below carries the context length it was taken at.
 
 ## Results
 
 One machine for all of it: MacBookPro18,3, M1 Pro, 8 performance cores plus 2 efficiency,
-16 GiB, macOS, aarch64. Every figure is a median of three separate process invocations.
+16 GiB, macOS 15.7.1, aarch64. Every figure is the median of three separate invocations,
+each of which is itself the median of three passes. The machine sat between 74.5% and 82.4%
+idle throughout, read from the second sample of `top -l 2`; two invocations that dipped
+below 70% were discarded and taken again.
 
-Decode throughput against context length, tok/s. Idle 91.3% to 95.4% during these runs. Min
-and max sit within 1.25% of the median at every point but TinyLlama at ctx 200 and 160M f32
-at ctx 37, where one of the three runs came in 1.7% and 1.8% high.
+One of the six, verbatim:
 
-| model | weights | ctx 37 | ctx 200 | ctx 400 | ctx 800 | falloff |
-|---|---|---:|---:|---:|---:|---:|
-| Llama-160M | q8_0 | 155.0 | 143.7 | 132.6 | 118.6 | -23.5% |
-| Llama-160M | f32 | 93.0 | 86.7 | 84.2 | 77.6 | -16.6% |
-| TinyLlama-1.1B | q8_0 | 35.7 | 34.4 | 33.5 | 31.9 | -10.6% |
+```
+$ inferrs bench models/Llama-160M-Chat-v1.Q8_0.gguf --repeat 3 -n 64
+machine
+  cores   10 logical
+  memory  17.2 GB total, 4.9 GB free
+  os      macos aarch64
 
-What not dequantizing is worth. Prefill is a 388-token prompt at `-n 1`, and RSS is the
-peak for that run. Idle 93.3% to 94.6%.
+model   Llama-160M-Chat-v1.Q8_0.gguf
+  load    0.01s
+  decode  10 threads
 
-| model | weights | load | prefill | peak RSS |
-|---|---|---:|---:|---:|
-| Llama-160M | q8_0 | 0.00s | 192.3 tok/s | 197 MiB |
-| Llama-160M | f32 | 0.08s | 128.3 tok/s | 840 MiB |
-| TinyLlama-1.1B | q8_0 | 0.01s | 39.0 tok/s | 1116 MiB |
-| TinyLlama-1.1B | f32 | 0.51s | 23.8 tok/s | 5377 MiB |
+throughput  64 decode steps per row, median of 3 passes, spread is max - min
+   prompt  prefill tok/s   spread    context  decode tok/s   spread
+       32          217.6    102.6         95         146.8      6.3
+      256          219.7      3.6        319         133.7      7.8
+      768          215.7      5.4        831         100.8      6.0
 
-Against llama.cpp build 8240 (`d088d5b74`) from homebrew, same GGUF files, `-ngl 0` to keep
-it off the GPU, greedy, `-t 10` against this engine's default 10. Idle 89.8% to 93.9%.
+peak rss  273.3 MB
+```
 
-| model | context | inferrs | llama.cpp | ratio |
+The 102.6 in the first spread column is the only interesting number on that screen. It is
+the first pass of the run paying for the page faults on 165 MiB of mmapped weights; every
+row after it holds a spread under 8. Same effect as the cold prefill in the session at the
+top of this file, measured a second way.
+
+Both models, Q8_0 weights, decode tok/s:
+
+| model | ctx 95 | ctx 319 | ctx 831 | falloff | peak RSS |
+|---|---:|---:|---:|---:|---:|
+| Llama-160M | 146.8 | 135.6 | 101.5 | -30.9% | 273 MB |
+| TinyLlama-1.1B | 36.7 | 35.6 | 32.8 | -10.6% | 1247 MB |
+
+Across the three invocations the widest any point moved was 5.5% of its median, the 160M at
+context 831 reading 100.8 to 106.3. Prefill was flat in prompt length over this range:
+215.7 to 219.7 tok/s on the 160M, 43.3 to 44.3 on TinyLlama.
+
+The same 160M file with `--weights f32`, which dequantizes the whole thing at load:
+
+| weights | load | decode ctx 95 | decode ctx 831 | peak RSS |
 |---|---:|---:|---:|---:|
-| Llama-160M | 37 | 155.0 | 365.4 | 2.36x |
-| Llama-160M | 800 | 118.6 | 209.9 | 1.77x |
-| TinyLlama-1.1B | 37 | 35.7 | 59.6 | 1.67x |
-| TinyLlama-1.1B | 800 | 31.9 | 44.6 | 1.40x |
-
-llama.cpp is 1.4x to 2.4x ahead and the gap closes as the model and the context grow. Its
-own spread across three invocations is wider than this engine's: 266 to 395 tok/s at the
-160M short-context point, against 154 to 156 here.
+| q8_0 | 0.01s | 146.8 | 101.5 | 273 MB |
+| f32 | 0.09s | 95.9 | 74.1 | 929 MB |
 
 ## What I learned
 
