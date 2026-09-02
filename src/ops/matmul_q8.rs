@@ -1,6 +1,15 @@
 //! W8A8 GEMM against Q8_0 weights read straight out of the mapping.
 
+use rayon::prelude::*;
+
 use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
+
+/// Multiply-accumulates below which the fork-join costs more than the split.
+/// From the old repo's sweep on this machine: serial everywhere cost 22% of
+/// decode throughput on Llama-160M and 53% on TinyLlama, while going down to
+/// 1<<18 — low enough to admit the 0.59M attention projections — cost 7%.
+/// Not re-measured here; task 18 is where it gets a number of its own.
+const PAR_MIN_WORK: usize = 1 << 20;
 
 /// `c[i, j] = <a[i, ..], w[j, ..]>` for `w` the raw Q8_0 bytes of an `[n, k]`
 /// weight: `n` rows of `k / 32` blocks, each `{ f16 d; i8 qs[32] }`.
@@ -29,7 +38,16 @@ pub fn matmul_q8(a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usiz
     let mut ad = vec![0.0f32; nb];
     for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
         quantize_row(row, &mut aq, &mut ad);
-        channels(w, &aq, &ad, out, 0);
+        if m * k * n < PAR_MIN_WORK {
+            channels(w, &aq, &ad, out, 0);
+            continue;
+        }
+        // Every channel costs the same k integer MACs, so an equal split needs
+        // no work stealing and the chunk count can be the thread count.
+        let span = n.div_ceil(rayon::current_num_threads());
+        out.par_chunks_mut(span)
+            .enumerate()
+            .for_each(|(t, part)| channels(w, &aq, &ad, part, t * span));
     }
 }
 
