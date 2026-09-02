@@ -38,9 +38,8 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
 
 /// `C = A @ Wᵀ` for `a` of `[m, k]` and `w` in GGUF's own `[n, k]` order, so
 /// `c[i, j]` is the dot of row `i` of `a` with row `j` of `w`. Dequantizing an
-/// F16 or F32 weight leaves it in that order; the transpose that would let a
-/// plain `A @ B` kernel take it cost the old repo 1.74 s of load time on
-/// TinyLlama and a second full-size buffer.
+/// F16 or F32 weight leaves it in that order, and NT keeps this kernel and
+/// `matmul_q8` taking their weights the same way round.
 pub fn matmul_nt(a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
     assert_eq!(a.len(), m * k, "a is not {m}x{k}");
     assert_eq!(w.len(), n * k, "w is not {n}x{k}");
