@@ -154,3 +154,18 @@ impl Value {
         }
     }
 }
+
+/// For dumps. Arrays print their length and a few elements; the token list is
+/// 32000 strings and printing it in full is never what anyone wanted.
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Value::Str(s) => write!(f, "{s:?}"),
+            Value::Array(v) => {
+                write!(f, "[{} values]", v.len())?;
+                v.iter().take(3).try_for_each(|e| write!(f, " {e}"))
+            }
+            scalar => write!(f, "{scalar:?}"),
+        }
+    }
+}
