@@ -45,8 +45,7 @@ impl Tokenizer {
             });
         }
 
-        // A duplicated piece keeps its last id, which is what llama.cpp's own
-        // loop leaves behind.
+        // A duplicated piece keeps its last id, as it does in llama.cpp.
         let ids = tokens
             .iter()
             .enumerate()
@@ -178,8 +177,7 @@ impl Tokenizer {
     }
 
     /// The dummy prefix is left in, so a prompt decodes with a leading space.
-    /// That is also how llama.cpp prints a continuation, which is what the
-    /// decode loop needs.
+    /// llama.cpp prints a continuation the same way.
     pub fn decode(&self, ids: &[u32]) -> String {
         let mut bytes = Vec::new();
         for &id in ids {
