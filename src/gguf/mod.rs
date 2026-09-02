@@ -15,6 +15,9 @@ pub enum Error {
     BadMagic([u8; 4]),
     UnsupportedVersion(u32),
     Truncated { want: usize, have: usize },
+    UnknownType(u32),
+    NestedArray,
+    NotUtf8,
 }
 
 impl fmt::Display for Error {
@@ -26,6 +29,9 @@ impl fmt::Display for Error {
             Error::Truncated { want, have } => {
                 write!(f, "file ends early: wanted {want} bytes, have {have}")
             }
+            Error::UnknownType(t) => write!(f, "metadata value type {t} is not in the GGUF spec"),
+            Error::NestedArray => write!(f, "nested arrays are not read"),
+            Error::NotUtf8 => write!(f, "metadata string is not UTF-8"),
         }
     }
 }
