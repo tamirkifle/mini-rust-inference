@@ -16,12 +16,16 @@ impl<'a> Cursor<'a> {
         self.pos
     }
 
+    pub fn remaining(&self) -> usize {
+        self.data.len() - self.pos
+    }
+
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         // Checked: a bogus 64-bit length would otherwise wrap the add back in bounds.
         let end = self.pos.checked_add(n).filter(|&e| e <= self.data.len());
         let end = end.ok_or(Error::Truncated {
             want: n,
-            have: self.data.len() - self.pos,
+            have: self.remaining(),
         })?;
         let bytes = &self.data[self.pos..end];
         self.pos = end;
