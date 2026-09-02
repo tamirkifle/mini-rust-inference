@@ -36,4 +36,29 @@ impl RopeTable {
     pub fn max_pos(&self) -> usize {
         self.cos.len() / (self.head_dim / 2)
     }
+
+    /// Rotate every head in `x` to `pos`, in place. `x` is one token's Q or K,
+    /// `n_heads * head_dim` contiguous floats; the caller loops over tokens.
+    pub fn apply(&self, x: &mut [f32], pos: usize) {
+        self.rotate(x, pos, 1.0);
+    }
+
+    fn rotate(&self, x: &mut [f32], pos: usize, sin_sign: f32) {
+        assert_eq!(x.len() % self.head_dim, 0, "x must be whole heads");
+        assert!(pos < self.max_pos(), "position {pos} outside the table");
+        let half = self.head_dim / 2;
+        let row = pos * half;
+        for head in x.chunks_exact_mut(self.head_dim) {
+            // Interleaved pairing: 2i rotates against 2i+1, not against
+            // i + head_dim/2. LLM_ARCH_LLAMA selects GGML_ROPE_TYPE_NORM, and
+            // convert_hf_to_gguf permutes wq/wk on the way in to suit it.
+            // Half-split pairing on these weights reads as fluent garbage.
+            for i in 0..half {
+                let (c, s) = (self.cos[row + i], sin_sign * self.sin[row + i]);
+                let (x0, x1) = (head[2 * i], head[2 * i + 1]);
+                head[2 * i] = x0 * c - x1 * s;
+                head[2 * i + 1] = x0 * s + x1 * c;
+            }
+        }
+    }
 }
