@@ -238,7 +238,11 @@ mod tests {
         let bytes = kv("tokenizer.ggml.tokens", ARRAY, &array(8, 3, &body));
 
         let meta = parse(&bytes, 1).unwrap();
-        let got = meta.get("tokenizer.ggml.tokens").unwrap().as_array().unwrap();
+        let got = meta
+            .get("tokenizer.ggml.tokens")
+            .unwrap()
+            .as_array()
+            .unwrap();
         let got: Vec<&str> = got.iter().map(|v| v.as_str().unwrap()).collect();
         assert_eq!(got, tokens);
     }
