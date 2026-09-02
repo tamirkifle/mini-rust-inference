@@ -110,12 +110,15 @@ tokens of context cost 2.60 µs/token on the q8_0 arm against 3.34 µs/token on 
 startup, so the page faults land in the first forward pass instead. A load time exists at
 all only on the f32 arm, which has to allocate and fill a second buffer before it starts.
 
-**The kernel ladder is not monotone, and I left the rung that goes down in it.** Cache
-blocking at `TILE = 64` loses to a plain stride-1 triple loop the compiler vectorizes on
-its own: 120 ms against 83 ms at 1024^3, and 7.91 ms against 3.60 ms at the decode shape.
-The 7.6x from rungs two to three is rayon and nothing else, since both run the identical
-loop nest. Three of the four rungs time f32 code `src/model/` never calls. Only the q8_0
-rung is a kernel the forward pass runs; its f32 path is `matmul_nt`, which no rung times.
+**The f32 kernel is the weak one, and the ladder now says so.** Medians of three release
+invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight: a serial
+dot-product baseline at 40.86 ms, `matmul_nt` at 4.89 ms, `matmul_q8` at 0.65 ms, spread
+1.01x to 1.18x within a run. At 1024^3 the same order holds, at 876.70, 188.26 and 52.95
+ms. Rayon is worth 4.7x to `matmul_nt` on ten cores and Q8_0 another 3.6x on a quarter of
+the weight bytes. What neither f32 rung gets is vectorization: 2.4 GFLOP/s serial, against
+the 25.7 GFLOP/s the same loop over a pre-transposed weight measured before that kernel was
+deleted for having no caller. An f32 dot accumulating into one scalar cannot be
+reassociated, which is the likely reason and is not confirmed against the disassembly.
 
 **The default thread width is past the optimum for both models.** Forced through
 `INFERRS_DECODE_THREADS`, the 160M model peaks at 4 threads and TinyLlama at 8, so running
