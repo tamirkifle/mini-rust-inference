@@ -285,6 +285,10 @@ ggml spec and not from this crate. A round-trip through this crate's own encoder
 self-consistency and would pass for any bijection between bytes and elements, which is how
 the older engine shipped a Q4_0 reader that permuted every block and never failed a test.
 
+Its output is checked in under `tests/golden/`, so `cargo test` needs no Python. Regenerating
+that, or the tensor tables under `tests/data/`, runs the two scripts in `tools/`, and both
+of those want numpy. The crate has no Python dependency of its own.
+
 ## Building
 
 ```
