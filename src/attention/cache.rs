@@ -65,10 +65,6 @@ impl KvCache {
     pub fn max_seq(&self) -> usize {
         self.max_seq
     }
-
-    pub fn heads(&self) -> Heads {
-        self.heads
-    }
 }
 
 #[cfg(test)]

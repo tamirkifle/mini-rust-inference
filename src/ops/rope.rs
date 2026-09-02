@@ -28,10 +28,6 @@ impl RopeTable {
         Self { cos, sin, head_dim }
     }
 
-    pub fn head_dim(&self) -> usize {
-        self.head_dim
-    }
-
     pub fn max_pos(&self) -> usize {
         self.cos.len() / (self.head_dim / 2)
     }
