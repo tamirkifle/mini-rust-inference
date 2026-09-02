@@ -243,9 +243,8 @@ load time exists at all only on the f32 arm, which has to allocate and fill a se
 before it can start.
 
 The TinyLlama f32 arm peaks at 5362 MiB on a 16 GiB machine and it has been OOM-killed
-before.
-These three runs survived with 5.2 GB reclaimable at the start and the watchdog attached; the
-result should not be read as "this configuration is safe to run".
+before. These three runs survived with 5.2 GB reclaimable at the start and the watchdog
+attached; the result should not be read as "this configuration is safe to run".
 
 Prefill runs the same kernels at m=388 rather than m=1, and the 388-token q8_0 prefill is
 1.24x the 160M model's own single-token decode rate at a comparable context. That is a much
