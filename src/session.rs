@@ -63,7 +63,7 @@ impl fmt::Display for Stats {
 ///
 /// `struct rusage` opens with two 16-byte timevals, so `ru_maxrss` is the fifth
 /// machine word on both platforms; reading words skips declaring the tail,
-/// which differs. Units differ too — macOS bytes, Linux kilobytes — and that
+/// which differs. The units differ too: macOS bytes, Linux kilobytes, which
 /// has been misread here before.
 pub fn peak_rss() -> u64 {
     extern "C" {
