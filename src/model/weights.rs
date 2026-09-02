@@ -22,19 +22,17 @@ enum Data<'a> {
 }
 
 impl<'a> Linear<'a> {
-    fn bind(
-        table: &TensorTable,
-        map: &'a [u8],
-        name: &str,
-        k_in: usize,
-        n_out: usize,
-    ) -> Result<Self> {
-        let info = shaped(table, name, &[k_in as u64, n_out as u64])?;
+    fn bind(table: &TensorTable, map: &'a [u8], name: &str, ne: [usize; 2]) -> Result<Self> {
+        let info = shaped(table, name, &[ne[0] as u64, ne[1] as u64])?;
         let data = match info.dtype {
             DType::Q8_0 => Data::Q8(tensor_bytes(info, map)?),
             DType::F32 | DType::F16 => Data::F32(dequantize(info, map)?),
         };
-        Ok(Self { k_in, n_out, data })
+        Ok(Self {
+            k_in: ne[0],
+            n_out: ne[1],
+            data,
+        })
     }
 
     /// `out[m, n_out] = a[m, k_in] @ Wᵀ`.
@@ -88,29 +86,29 @@ impl<'a> Weights<'a> {
         let mut layers = Vec::with_capacity(config.n_layers);
         for i in 0..config.n_layers {
             let of = |part: &str| format!("blk.{i}.{part}.weight");
-            let lin = |part: &str, k, n| Linear::bind(table, map, &of(part), k, n);
+            let lin = |part: &str, ne| Linear::bind(table, map, &of(part), ne);
             layers.push(Layer {
                 attn_norm: norm(table, map, &of("attn_norm"), embed)?,
-                wq: lin("attn_q", embed, q_dim)?,
-                wk: lin("attn_k", embed, kv_dim)?,
-                wv: lin("attn_v", embed, kv_dim)?,
-                wo: lin("attn_output", q_dim, embed)?,
+                wq: lin("attn_q", [embed, q_dim])?,
+                wk: lin("attn_k", [embed, kv_dim])?,
+                wv: lin("attn_v", [embed, kv_dim])?,
+                wo: lin("attn_output", [q_dim, embed])?,
                 ffn_norm: norm(table, map, &of("ffn_norm"), embed)?,
-                gate: lin("ffn_gate", embed, ffn)?,
-                up: lin("ffn_up", embed, ffn)?,
-                down: lin("ffn_down", ffn, embed)?,
+                gate: lin("ffn_gate", [embed, ffn])?,
+                up: lin("ffn_up", [embed, ffn])?,
+                down: lin("ffn_down", [ffn, embed])?,
             });
         }
 
         // A converter drops output.weight when the unembedding is the embedding
         // table read the other way. Both are [vocab, embed] on disk, so the tie
         // costs nothing here; missing it would cost 262 MB on TinyLlama.
-        let lm_head = match table.get(LM_HEAD) {
-            Some(_) => Some(Linear::bind(table, map, LM_HEAD, embed, vocab)?),
+        let lm_head = match table.get("output.weight") {
+            Some(_) => Some(Linear::bind(table, map, "output.weight", [embed, vocab])?),
             None => None,
         };
         Ok(Self {
-            embed: Linear::bind(table, map, "token_embd.weight", embed, vocab)?,
+            embed: Linear::bind(table, map, "token_embd.weight", [embed, vocab])?,
             out_norm: norm(table, map, "output_norm.weight", embed)?,
             config,
             layers,
@@ -121,13 +119,7 @@ impl<'a> Weights<'a> {
     pub fn lm_head(&self) -> &Linear<'a> {
         self.lm_head.as_ref().unwrap_or(&self.embed)
     }
-
-    pub fn is_tied(&self) -> bool {
-        self.lm_head.is_none()
-    }
 }
-
-const LM_HEAD: &str = "output.weight";
 
 fn shaped<'t>(table: &'t TensorTable, name: &str, want: &[u64]) -> Result<&'t TensorInfo> {
     let info = table

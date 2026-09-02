@@ -25,14 +25,12 @@ impl Config {
         let embed = req(meta, "llama.embedding_length")?;
         if n_heads == 0 || embed % n_heads != 0 {
             return Err(Error::BadConfig(
-                "llama.embedding_length is not a multiple of llama.attention.head_count",
+                "head_count does not divide embedding_length",
             ));
         }
         let n_kv_heads = opt(meta, "llama.attention.head_count_kv").unwrap_or(n_heads);
         if n_kv_heads == 0 || n_heads % n_kv_heads != 0 {
-            return Err(Error::BadConfig(
-                "llama.attention.head_count is not a multiple of head_count_kv",
-            ));
+            return Err(Error::BadConfig("head_count_kv does not divide head_count"));
         }
         // TinyLlama's converter wrote no vocab_size, so fall back to the token
         // list. Both agree with token_embd's ne[1] where both exist, and
