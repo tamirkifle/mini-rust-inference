@@ -1,7 +1,9 @@
 //! Grouped-query attention over a K/V context the caller owns.
 
+mod cache;
 mod gqa;
 
+pub use cache::KvCache;
 pub use gqa::attend;
 
 /// Head geometry, read once at load time and copied into every call.
