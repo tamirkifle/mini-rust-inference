@@ -155,7 +155,7 @@ cargo bench --bench kernels
 ```
 
 Run `bench/harness/watchdog.sh` alongside anything that touches TinyLlama at
-`--weights f32`. That arm peaks at 5.36 GB on a 16 GiB machine and has been OOM-killed.
+`--weights f32`. That arm peaks at 5362 MiB on a 16 GiB machine and has been OOM-killed.
 
 The Q8_0 dequant tests compare against `tools/gguf_q8_golden.py`, which is written from the
 ggml spec and not from this crate. A round-trip through this crate's own encoder proves
