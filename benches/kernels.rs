@@ -1,4 +1,4 @@
-//! The kernel ladder: the alternatives to `ops::matmul`, kept out of `src/`.
+//! The kernel ladder: a naive baseline against the two matmuls the engine ships.
 //!
 //! One run of this prints a median and a spread over a handful of iterations.
 //! That is not a measurement — `bench/harness/` has the idle floor and the three
@@ -7,42 +7,16 @@
 use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
-use inferrs::ops::{matmul, matmul_q8};
+use inferrs::ops::{matmul_nt, matmul_q8};
 
-const TILE: usize = 64;
-
-/// Rung 1. Untiled, one thread, `j` innermost so both loads and the store walk
-/// stride 1. The slow orientation (`p` innermost, `b` strided by `n`) is not a
-/// rung because nothing here would ever have shipped it.
-fn naive(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
-    c.fill(0.0);
+/// Rung 1. Every rung reads the weight in GGUF's `[n, k]` order, so the
+/// baseline is a plain dot product per output: stride 1 on both operands, one
+/// thread, no blocking. Cache blocking used to be a rung and lost to this by
+/// 1.4x at 1024^3, which is written up in `bench/FINDINGS.md`.
+fn naive(a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
     for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        for (p, &av) in arow.iter().enumerate() {
-            for (cv, &bv) in crow.iter_mut().zip(&b[p * n..(p + 1) * n]) {
-                *cv += av * bv;
-            }
-        }
-    }
-}
-
-/// Rung 2. Same arithmetic in the same order as rung 1, blocked over `k` and
-/// `n` so the panel of `b` in flight stays resident. Serial: rung 3 is this
-/// plus rayon, and holding the loop nest fixed is what makes that isolate the
-/// threading.
-fn blocked(a: &[f32], b: &[f32], c: &mut [f32], k: usize, n: usize) {
-    c.fill(0.0);
-    for pp in (0..k).step_by(TILE) {
-        let p_end = (pp + TILE).min(k);
-        for jj in (0..n).step_by(TILE) {
-            let j_end = (jj + TILE).min(n);
-            for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-                for p in pp..p_end {
-                    let (ctile, btile) = (&mut crow[jj..j_end], &b[p * n + jj..p * n + j_end]);
-                    for (cv, &bv) in ctile.iter_mut().zip(btile) {
-                        *cv += arow[p] * bv;
-                    }
-                }
-            }
+        for (o, wrow) in crow.iter_mut().zip(w.chunks_exact(k)) {
+            *o = arow.iter().zip(wrow).map(|(x, y)| x * y).sum();
         }
     }
 }
@@ -104,32 +78,28 @@ fn noise(len: usize, seed: u32) -> Vec<f32> {
 }
 
 fn ladder(m: usize, k: usize, n: usize, reps: usize) {
-    let (a, b) = (noise(m * k, 7), noise(k * n, 31));
+    let (a, wf) = (noise(m * k, 7), noise(n * k, 31));
     let w = q8_weights(n, k / 32, 9);
     let mut c = vec![0.0f32; m * n];
     let flops = 2.0 * (m * k * n) as f64;
     // Weight bytes per second is only the machine's stream rate when the weight
-    // is read once. At m = 1024 the naive rung walks all of `b` per row.
+    // is read once. At m = 1024 every rung walks the whole weight per row.
     let once = m == 1;
     let (dense, quant) = (
-        once.then_some((b.len() * 4) as f64),
+        once.then_some((wf.len() * 4) as f64),
         once.then_some(w.len() as f64),
     );
 
-    println!("\n[{m}, {k}] x [{k}, {n}]   {reps} reps");
-    report("naive stride-1", reps, flops, dense, || {
-        naive(&a, &b, &mut c, k, n)
+    println!("\n[{m}, {k}] x [{n}, {k}]ᵀ   {reps} reps");
+    report("naive serial", reps, flops, dense, || {
+        naive(&a, &wf, &mut c, k, n)
     });
-    report("cache-blocked", reps, flops, dense, || {
-        blocked(&a, &b, &mut c, k, n)
+    report("matmul_nt", reps, flops, dense, || {
+        matmul_nt(&a, &wf, &mut c, m, k, n)
     });
-    report("blocked+rayon", reps, flops, dense, || {
-        matmul(&a, &b, &mut c, m, k, n)
-    });
-    // The Q8_0 rung is the only one reading an [n, k] weight: that is the
-    // orientation GGUF stores, and transposing it would be the allocation the
-    // kernel exists to avoid. Same FLOPs, a quarter of the bytes.
-    report("q8_0 direct", reps, flops, quant, || {
+    // Same FLOPs, a quarter of the weight bytes, and the only rung that decodes
+    // its weight as it goes.
+    report("matmul_q8", reps, flops, quant, || {
         matmul_q8(&a, &w, &mut c, m, k, n)
     });
 }
@@ -137,24 +107,22 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
 /// A ladder is only a comparison if every rung computes the same product.
 fn smoke() {
     let (m, k, n) = (5, 256, 192);
-    let (a, b) = (noise(m * k, 7), noise(k * n, 31));
+    let (a, wf) = (noise(m * k, 7), noise(n * k, 31));
     let mut want = vec![0.0f32; m * n];
-    naive(&a, &b, &mut want, k, n);
+    naive(&a, &wf, &mut want, k, n);
     let mut got = vec![0.0f32; m * n];
-    blocked(&a, &b, &mut got, k, n);
-    // Blocking splits the chain of adds into runs of TILE but never reorders
-    // it, so these are equal bit for bit and not merely close.
-    assert_eq!(got, want, "the blocked rung reordered the sum");
-    matmul(&a, &b, &mut got, m, k, n);
-    assert_eq!(got, want, "ops::matmul is not the blocked rung plus rayon");
+    matmul_nt(&a, &wf, &mut got, m, k, n);
+    // Rayon splits output rows and never the chain of adds inside one, so these
+    // are equal bit for bit and not merely close.
+    assert_eq!(got, want, "matmul_nt is not the naive rung plus rayon");
 
     let w = q8_weights(n, k / 32, 9);
-    let mut wf = vec![0.0f32; n * k];
-    dequantize_into(DType::Q8_0, &w, &mut wf);
+    let mut deq = vec![0.0f32; n * k];
+    dequantize_into(DType::Q8_0, &w, &mut deq);
     matmul_q8(&a, &w, &mut got, m, k, n);
     let (mut err, mut mag) = (0.0f64, 0.0f64);
     for (i, arow) in a.chunks_exact(k).enumerate() {
-        for (j, wrow) in wf.chunks_exact(k).enumerate() {
+        for (j, wrow) in deq.chunks_exact(k).enumerate() {
             let r: f64 = arow
                 .iter()
                 .zip(wrow)
@@ -168,7 +136,7 @@ fn smoke() {
     let rel = (err / mag).sqrt();
     assert!(
         rel < 1e-2,
-        "q8_0 rung is not the same product: rel L2 {rel}"
+        "matmul_q8 is not the same product: rel L2 {rel}"
     );
     println!("rungs agree: f32 bit-identical, q8_0 within {rel:.1e}");
 }
