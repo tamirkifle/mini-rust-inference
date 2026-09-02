@@ -2,7 +2,7 @@
 
 Llama inference on CPU, in Rust, reading unmodified llama.cpp GGUF files. No torch, no
 ggml, no BLAS: the dependency list is `memmap2` for the file and `rayon` for the thread
-pool, and `Cargo.toml` has nothing else in it. 1,795 lines of code.
+pool, and `Cargo.toml` has nothing else in it. 1,752 lines of code.
 
 ```
 $ inferrs generate models/Llama-160M-Chat-v1.Q8_0.gguf \
@@ -27,19 +27,19 @@ repetition is the 160M model, not the engine.
 ## What it is
 
 - `src/gguf/`, 485 lines. mmap, header, metadata KV, tensor table, F32/F16/Q8_0 dequant.
-- `src/ops/`, 194 lines. rmsnorm, softmax, silu/swiglu, rope, and three matmuls: f32 NN,
-  f32 NT, and Q8_0 weights against an f32 activation without dequantizing first.
-- `src/attention/`, 128 lines. Grouped-query attention over an f32 KV cache, one
+- `src/ops/`, 155 lines. rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and
+  Q8_0 weights against an f32 activation without dequantizing first.
+- `src/attention/`, 125 lines. Grouped-query attention over an f32 KV cache, one
   implementation, no fast path.
 - `src/model/`, 352 lines. Binds tensor names to weights, runs the block and the forward.
 - `src/tokenizer.rs`, 194 lines. SentencePiece BPE built out of the GGUF metadata, so there
   is no vocab file to ship or to get out of sync.
 - `src/session.rs` and `src/sampling.rs`, 213 lines. The decode loop that carries the KV
   cache between steps, plus greedy, temperature, top-k and top-p.
-- `src/main.rs`, `src/threads.rs` and `src/lib.rs`, 229 lines. Argument parsing and the two
+- `src/main.rs`, `src/threads.rs` and `src/lib.rs`, 228 lines. Argument parsing and the two
   subcommands, plus the capped rayon pool that decode runs in.
 
-Those seven numbers are the whole crate, and they add up to the 1,795 above.
+Those seven numbers are the whole crate, and they add up to the 1,752 above.
 
 ## Why I built it
 
