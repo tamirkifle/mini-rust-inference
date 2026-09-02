@@ -188,7 +188,7 @@ because a constant fitted to one laptop is exactly the failure the 16 exists to 
 `benches/kernels.rs` times three ways to do the same product: a serial dot-product
 baseline, `matmul_nt`, and `matmul_q8`. The last two are the kernels a forward pass runs,
 one per weight dtype. Three separate release-build invocations, medians below, full
-transcript in `bench/results/kernels.three-rung.txt`.
+transcript in `bench/results/kernels.lanes.task25.txt`.
 
 ```
 cargo bench --bench kernels
@@ -196,33 +196,70 @@ cargo bench --bench kernels
 
 | rung | 1024^3 ms | GFLOP/s | decode ms | GFLOP/s | weight GB/s |
 |---|---:|---:|---:|---:|---:|
-| naive serial | 876.70 | 2.4 | 40.86 | 2.2 | 4.4 |
-| matmul_nt | 188.26 | 11.4 | 4.89 | 18.5 | 36.9 |
-| matmul_q8 | 52.95 | 40.6 | 0.65 | 138.1 | 73.4 |
+| naive serial | 893.62 | 2.4 | 41.75 | 2.2 | 4.3 |
+| matmul_nt | 81.72 | 26.3 | 1.68 | 53.8 | 107.4 |
+| matmul_q8 | 49.45 | 43.4 | 0.69 | 130.6 | 69.4 |
 
-The decode shape is `[1, 4096]` against an `[11008, 4096]` weight. Within-run spread was
-1.00x to 1.18x, and across the three invocations no median moved more than 3.6%.
+The decode shape is `[1, 4096]` against an `[11008, 4096]` weight. Idle ran 77.9% to 88.9%
+across the six invocations. Within-run spread was 1.00x to 1.19x everywhere except one
+decode sample of `matmul_nt` at 2.12x, where 1.68 ms is a short enough interval that a
+single scheduling event shows up in the ratio.
 
-**The f32 rungs are both an order of magnitude off the machine.** 2.4 GFLOP/s serial is
-not what this laptop does with f32 — the rung deleted along with that kernel ran the same FLOPs at
-25.7 GFLOP/s on one thread, reading a weight already transposed into `[k, n]`. The
-difference is the accumulator. `[k, n]` lets the inner loop add into a whole row of
-outputs, which vectorizes; `[n, k]` makes it a dot product summing into one scalar, and
-f32 addition is not associative so nothing may reorder it. I have not confirmed that
-against the disassembly. It costs `matmul_nt` roughly 10x, and it buys the load path a
-1.74 s transpose and a second full-size buffer that it does not pay. Nobody has priced
-those against each other since.
+**The f32 reduction was latency-bound, and the disassembly now says so rather than the
+guess this section used to carry.** Dump the *linked* release binary. `cargo rustc --emit
+asm` is not usable here: under `lto = "thin"` codegen happens at link time, so the assembly
+that flag prints is a pre-link module that does not match what runs. `objdump -d` on
+`$CARGO_TARGET_DIR/release/deps/kernels-*` showed the inner loop as
 
-**Rayon is worth 4.7x at 1024^3 and 8.4x at the decode shape.** The larger figure at the
-smaller shape is the whole reason `matmul_nt` splits output rows rather than input rows:
-at m = 1 there are no input rows to split, and the deleted kernel chunked by 64
-of them and so ran single-threaded on every decode step it was given.
+```
+fmul.4s v1, v1, v5     ; four products at a time
+mov     s5, v1[3]      ; then unpacked straight back to scalars
+mov     s17, v1[2]
+...
+fadd    s0, s0, s1     ; sixteen of these, each waiting on the last
+fadd    s0, s0, s18
+```
 
-Q8_0 is a further 3.6x at 1024^3 and 7.5x at decode, on a quarter of the weight bytes at
-twice the stream rate. Reading 4.4 GB/s on the naive rung and 73.4 GB/s on the q8_0 one at
-the same FLOP count is the clearest statement here that decode is bandwidth-bound.
+LLVM vectorized the multiplies and could not touch the adds. f32 addition is not
+associative, Rust does not enable fast-math, and `sum()` over an iterator is one dependent
+chain, so the only legal schedule is one `fadd` per element in order. 1024^3 is 1.07e9 of
+them in 876 ms, or 2.6 cycles apiece at 3.2 GHz, which is f32 add latency on a Firestorm
+core. The kernel was not slow because of memory or thread count. It was waiting on an adder.
 
-The ladder had four rungs before this, two of them cache-blocked at `TILE = 64`, and
+**Eight accumulators is worth 2.29x at 1024^3 and 2.98x at the decode shape.** `LANES = 8`
+independent partial sums, summed at the end, give LLVM eight chains it is allowed to
+interleave. It emits three vector accumulators, 2 + 4 + 2 lanes wide, one `fadd` per
+accumulator per iteration. Arms alternated, three invocations each:
+
+| shape | one accumulator | eight | ratio |
+|---|---:|---:|---:|
+| `[1024, 1024]` x `[1024, 1024]` | 187.27 ms | 81.72 ms | 2.29x |
+| `[1, 4096]` x `[11008, 4096]` | 5.00 ms | 1.68 ms | 2.98x |
+
+Thread count is identical on both arms, so that ratio is the lane split by itself. It is
+not only the `--weights f32` path that collects it: F16 tensors are dequantized to f32 at
+load and multiplied by this same kernel, so every F16 GGUF pays the old kernel's latency.
+
+**There is still no fused multiply-add.** `fmla` appears nowhere in the binary. Contracting
+`a * b + c` into one instruction changes the rounding, so Rust will not do it without
+`f32::mul_add`, and the kernel spends an `fmul.4s` and an `fadd.4s` where llama.cpp's NEON
+path spends one `vfmaq_f32`. Whether `mul_add` is faster here is unmeasured; on a core
+without a hardware FMA it is a libm call and is much slower, so it is not a free swap.
+
+**Rayon is worth 4.77x at 1024^3 and 8.35x at the decode shape**, measured on the
+one-accumulator arm where it is the only variable. The larger figure at the smaller shape
+is why `matmul_nt` splits output rows rather than input rows: at m = 1 there are no input
+rows to split, and the kernel deleted in task 23 chunked 64 of them and so ran
+single-threaded on every decode step it was given.
+
+**Q8_0's advantage is bytes, not stream rate.** This table used to be read as showing decode
+bandwidth-bound, on the grounds that the q8_0 rung moved 73 GB/s against the naive rung's
+4.4. That reading does not survive the lane split: `matmul_nt` now streams its weight at
+107.4 GB/s on the same machine, half again what `matmul_q8` reaches, so 69 GB/s is not a
+ceiling anyone is hitting. Q8_0 still wins the decode shape by 2.4x, and it wins it on
+reading a quarter of the bytes.
+
+The ladder had four rungs before task 23, two of them cache-blocked at `TILE = 64`, and
 they are gone because blocking lost: 120.08 ms against 83.52 at 1024^3 and 7.91 against
 3.60 at decode, both to a plain stride-1 loop the compiler vectorized without help. The
 tiled kernel those rungs timed had no caller in `src/` at all. Transcript for that run is
