@@ -95,13 +95,13 @@ own spread across three invocations is wider than this engine's: 266 to 395 tok/
 
 ## What I learned
 
-**A bare tok/s figure is unquotable.** Attention is f32 and linear in context, so the 160M
+**A bare tok/s figure means nothing here.** Attention is f32 and linear in context, so the 160M
 model loses 23.5% between a 37-token and an 800-token context. The arm that quotes best
 decays worst: quantizing the weights takes work out of the constant term and leaves the
 linear one alone, so the same 763 tokens of context cost 2.60 µs/token on the q8_0 arm
 against 3.34 µs/token on the f32 arm.
 
-**Not dequantizing is worth 4.8x memory, and the load column is a lie.** Q8_0 TinyLlama
+**Not dequantizing is worth 4.8x memory, and the load column measures nothing.** Q8_0 TinyLlama
 peaks at 1116 MiB against 5362 MiB for the same weights as f32. But `load` at 0.01s is not
 a fast load, it is an absent one: mmapped weights are never touched at startup, so the page
 faults move into the first forward pass. A load time exists only on the f32 arm, which has
