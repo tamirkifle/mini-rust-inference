@@ -160,7 +160,15 @@ bands land on cores several times slower than the other eight, and every layer w
 them. I did not confirm that with per-core timings, so treat it as the likeliest reading of
 a 36% drop between t=8 and t=10 rather than as a measured cause.
 
-Nothing in the engine acts on this. The cap stays 16 and the default stays "all cores",
+The old engine's other lesson here is why this one has no work thresholds at all. Its
+`AUTO_ROW_PARALLEL_MIN_WORK`, `AUTO_COL_PARALLEL_MIN_WORK` and Q8_0-direct thresholds were
+all fitted on this same 8P+2E laptop, and none of them transferred: on the four x86 machines
+the default settings ran at the wrong end of the curve and cost up to 2x. `ops::matmul` here
+splits `c` into fixed 64-row bands with no threshold, which is a worse fit for m=1 and a
+constant nobody has to re-tune per machine class.
+
+Nothing in the engine acts on the sweep above. The cap stays 16 and the default stays "all
+cores",
 because a constant fitted to one laptop is exactly the failure the 16 exists to avoid.
 `INFERRS_DECODE_THREADS=4` is available and is worth 25% on the 160M model here.
 
