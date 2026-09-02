@@ -356,3 +356,24 @@ same sentence as the ratio, and deleting a README row when the number does not s
 audit ended with four retractions out of sixteen claims checked, and the useful part was not
 the retraction. It was finding out that the 21x had been measuring a
 `transpose().contiguous()` that no inference run performs.
+
+## What is not measured here
+
+- One machine. MacBookPro18,3, M1 Pro, 8 performance cores plus 2 efficiency, 16 GiB,
+  macOS. Every number above is aarch64. The old engine's x86 results are the only evidence
+  in either repo that any of this transfers, and one of them was a wrong kernel.
+- Idle across all the runs above ranged 88.6% to 95.4%. The harness floor is 70%. Numbers
+  taken below that are not in this file and should not be added to it.
+- Sampling. Everything here is greedy, `--temp 0` equivalent. Top-k and top-p are
+  implemented and untimed.
+- Batch size above 1 outside prefill. There is no server, no continuous batching, no
+  concurrent sessions.
+- Q4_0, Q4_K and Q6_K. F32, F16 and Q8_0 are the supported dtypes, so most
+  `*-Q4_K_M.gguf` downloads will not load at all.
+- Long contexts. The sweep stops at 800 tokens because `bench/harness/watchdog.sh` and a
+  16 GiB machine stop it there, and attention being `O(context)` means the interesting part
+  of the curve is past where this hardware goes.
+- `tests/` has one weakened assertion, deliberately. `forty_tokens` used to require at least
+  1.0 tok/s; sibling tests running in parallel in a debug build made that flaky, so it now
+  only asserts that the clock advanced. There is no throughput floor enforced anywhere in
+  the test suite. The numbers in this file are the only guard against a decode regression.
