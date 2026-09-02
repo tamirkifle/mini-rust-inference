@@ -2,4 +2,4 @@
 
 mod elementwise;
 
-pub use elementwise::rmsnorm;
+pub use elementwise::{rmsnorm, softmax};

@@ -14,3 +14,23 @@ pub fn rmsnorm(out: &mut [f32], x: &[f32], weight: &[f32], eps: f32) {
         *o = wi * xi * scale;
     }
 }
+
+/// Softmax in place over one row of attention scores.
+///
+/// Subtracting the row max is not a refinement. Scores reach the hundreds once
+/// the context is long, `exp(800)` is `inf` in f32, and `inf / inf` is NaN.
+pub fn softmax(row: &mut [f32]) {
+    if row.is_empty() {
+        return;
+    }
+    let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut sum = 0.0;
+    for v in row.iter_mut() {
+        *v = (*v - max).exp();
+        sum += *v;
+    }
+    let inv = sum.recip();
+    for v in row.iter_mut() {
+        *v *= inv;
+    }
+}
