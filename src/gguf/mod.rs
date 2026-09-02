@@ -27,6 +27,8 @@ pub enum Error {
     UnknownType(u32),
     NestedArray,
     NotUtf8,
+    MissingKey(&'static str),
+    VocabMismatch { tokens: usize, scores: usize },
     UnknownDtype { id: u32, tensor: String },
     TensorRange { tensor: String, file_len: u64 },
 }
@@ -43,6 +45,10 @@ impl fmt::Display for Error {
             Error::UnknownType(t) => write!(f, "metadata value type {t} is not in the GGUF spec"),
             Error::NestedArray => write!(f, "nested arrays are not read"),
             Error::NotUtf8 => write!(f, "metadata string is not UTF-8"),
+            Error::MissingKey(k) => write!(f, "metadata key {k} is missing"),
+            Error::VocabMismatch { tokens, scores } => {
+                write!(f, "{tokens} tokens but {scores} scores")
+            }
             Error::UnknownDtype { id, tensor } => {
                 write!(
                     f,
