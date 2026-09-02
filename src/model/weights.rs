@@ -138,3 +138,35 @@ fn shaped<'t>(table: &'t TensorTable, name: &str, want: &[u64]) -> Result<&'t Te
 fn norm(table: &TensorTable, map: &[u8], name: &str, len: usize) -> Result<Vec<f32>> {
     dequantize(shaped(table, name, &[len as u64])?, map)
 }
+
+#[cfg(test)]
+impl<'a> Linear<'a> {
+    /// A weight from a Vec in the file's own `[n_out, k_in]` order, for tests
+    /// that build a model without a GGUF behind it.
+    pub(crate) fn from_f32(k_in: usize, n_out: usize, w: Vec<f32>) -> Self {
+        assert_eq!(w.len(), k_in * n_out);
+        Self {
+            k_in,
+            n_out,
+            data: Data::F32(w),
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a> Weights<'a> {
+    pub(crate) fn tied(
+        config: Config,
+        token_embd: Linear<'a>,
+        layers: Vec<Layer<'a>>,
+        out_norm: Vec<f32>,
+    ) -> Self {
+        Self {
+            config,
+            token_embd,
+            layers,
+            out_norm,
+            lm_head: None,
+        }
+    }
+}
