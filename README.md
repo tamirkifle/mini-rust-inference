@@ -140,7 +140,7 @@ quantized.
 - Contexts past 800 tokens are untested. The sweep stops there because a 16 GiB machine
   stops it there, and `O(context)` attention means the interesting part is further out.
 - Top-k and top-p are implemented and never timed. Every figure above is greedy.
-- No throughput floor is enforced in the test suite. `forty_tokens` asserts only that the
+- No throughput floor is enforced in the test suite. `forty_tokens_on_every_model` asserts only that the
   clock advanced, so `bench/FINDINGS.md` is the only guard against a decode regression.
 - The harness is macOS-only, and every measurement here came off one laptop.
 
