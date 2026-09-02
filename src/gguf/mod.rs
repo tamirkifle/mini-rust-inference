@@ -3,7 +3,7 @@
 
 mod header;
 
-pub use header::Cursor;
+pub use header::{Cursor, Header};
 
 use std::fmt;
 
