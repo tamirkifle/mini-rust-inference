@@ -62,6 +62,26 @@ fn open(path: &str) -> gguf::Result<(Mapping, Header, Metadata, TensorTable)> {
     Ok((map, header, meta, table))
 }
 
+/// Everything a decode needs, out of a mapping the caller keeps alive: the
+/// weights borrow it, so it cannot be created and dropped in here.
+fn session<'a>(
+    map: &'a Mapping,
+    args: &[String],
+    max_seq: usize,
+    sampler: Sampler,
+) -> gguf::Result<Session<'a>> {
+    let mut cur = Cursor::new(map);
+    let header = Header::parse(&mut cur)?;
+    let meta = Metadata::parse(&mut cur, header.metadata_count)?;
+    let table = TensorTable::parse(&mut cur, header.tensor_count, &meta)?;
+    let tok = Tokenizer::from_metadata(&meta)?;
+    let mut weights = Weights::bind(&meta, &table, map)?;
+    if flag(args, &["--weights"]) == Some("f32") {
+        weights.dequantize();
+    }
+    Ok(Session::new(Model::new(weights, max_seq), tok, sampler))
+}
+
 fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
     let (_map, header, meta, table) = open(path)?;
 
@@ -191,13 +211,8 @@ fn bench(args: &[String]) -> Result<(), String> {
 
     let named = |e: Error| format!("{path}: {e}");
     let loading = Instant::now();
-    let (map, _, meta, table) = open(path).map_err(named)?;
-    let tok = Tokenizer::from_metadata(&meta).map_err(named)?;
-    let mut weights = Weights::bind(&meta, &table, &map).map_err(named)?;
-    if flag(args, &["--weights"]) == Some("f32") {
-        weights.dequantize();
-    }
-    let mut session = Session::new(Model::new(weights, max_seq), tok, Sampler::greedy());
+    let map = Mapping::open(path).map_err(named)?;
+    let mut session = session(&map, args, max_seq, Sampler::greedy()).map_err(named)?;
     let load = loading.elapsed();
 
     // Ahead of the run, so a visitor sees something while the long row is
