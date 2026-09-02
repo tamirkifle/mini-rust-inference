@@ -27,7 +27,7 @@ for N in "$@"; do
         -n "$N" --max-seq-len "$MSL" --stats $FLAGS
     if [ $? -ne 0 ]; then echo "n=$N run=$RUN FAILED"; tail -3 "$SCRATCH/c.err"; continue; fi
     awk -v n=$N -v run=$RUN 'BEGIN{r=0;u=0;s=0}
-      /^decode:/{sub(/^decode: */,"");dec=$0}
+      /^decode /{sub(/^decode  */,"");dec=$0}
       /^HARNESS_REAL_S/{r=$2} /^HARNESS_USER_S/{u=$2} /^HARNESS_SYS_S/{s=$2}
       /^HARNESS_MAXRSS_MIB/{rss=sprintf("%.0f MiB",$2)}
       END{printf "n=%-4s run=%s decode=%s rss=%s cores=%.2f\n",n,run,dec,rss,(r>0?(u+s)/r:0)}' \

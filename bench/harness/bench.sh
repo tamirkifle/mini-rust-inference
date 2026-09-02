@@ -34,14 +34,14 @@ for RUN in 1 2 3; do
   if [ $? -ne 0 ]; then echo "run $RUN B: FAILED"; tail -2 "$SCRATCH/b.err"; continue; fi
 
   awk -v run=$RUN 'BEGIN{r=0;u=0;s=0}
-    /^load:/{load=$2" "$3}
-    /^decode:/{sub(/^decode: */,"");dec=$0}
+    /^load /{load=$2}
+    /^decode /{sub(/^decode  */,"");dec=$0}
     /^HARNESS_REAL_S/{r=$2} /^HARNESS_USER_S/{u=$2} /^HARNESS_SYS_S/{s=$2}
     /^HARNESS_MAXRSS_MIB/{rss=sprintf("%.0f MiB",$2)}
     END{printf "run %s A: load=%s | decode=%s | rss=%s | cores=%.2f\n",run,load,dec,rss,(r>0?(u+s)/r:0)}' \
     "$SCRATCH/a.err"
   awk -v run=$RUN 'BEGIN{r=0;u=0;s=0}
-    /^prefill:/{sub(/^prefill: */,"");pf=$0}
+    /^prefill /{sub(/^prefill  */,"");pf=$0}
     /^HARNESS_REAL_S/{r=$2} /^HARNESS_USER_S/{u=$2} /^HARNESS_SYS_S/{s=$2}
     /^HARNESS_MAXRSS_MIB/{rss=sprintf("%.0f MiB",$2)}
     END{printf "run %s B: prefill=%s | rss=%s | cores=%.2f\n",run,pf,rss,(r>0?(u+s)/r:0)}' \
