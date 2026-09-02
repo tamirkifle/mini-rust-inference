@@ -2,10 +2,12 @@ use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use inferrs::bench::{self, Machine, Plan, Report};
 use inferrs::gguf::{self, Cursor, Error, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::{Model, Weights};
 use inferrs::sampling::Sampler;
-use inferrs::session::Session;
+use inferrs::session::{peak_rss, Session};
+use inferrs::threads;
 use inferrs::tokenizer::Tokenizer;
 
 /// Default KV-cache capacity. `Model::new` clamps whatever it is given down to
@@ -18,15 +20,22 @@ usage: inferrs <model.gguf> --tensors [--offsets]
        inferrs generate <model.gguf> --prompt <text> [-n <tokens>] [--stats]
                         [--temp <t>] [--top-k <k>] [--top-p <p>] [--seed <n>]
                         [--weights q8|f32] [--max-seq-len <n>] [--token-ids]
-                        [--dump-logits <path>]";
+                        [--dump-logits <path>]
+       inferrs bench <model.gguf> [--repeat <n>] [-n <tokens>]
+                     [--contexts <n,n,n>] [--weights q8|f32] [--max-seq-len <n>]";
+
+/// Contexts the sweep visits by default. Short enough to be quick, long enough
+/// that the O(context) falloff in attention is visible between the rows.
+const BENCH_CONTEXTS: [usize; 3] = [32, 256, 768];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let head = args.first().map(String::as_str);
     let result = match head {
-        Some("generate") => generate(&args[1..]),
+        Some("bench") => bench(&args[1..]),
+        Some("generate") => generate(&args[1..]).map_err(|e| e.to_string()),
         Some(path) if !path.starts_with('-') && args.iter().any(|a| a == "--tensors") => {
-            tensors(path, args.iter().any(|a| a == "--offsets"))
+            tensors(path, args.iter().any(|a| a == "--offsets")).map_err(|e| e.to_string())
         }
         _ => {
             eprintln!("{USAGE}");
@@ -155,6 +164,72 @@ fn generate(args: &[String]) -> gguf::Result<()> {
         eprintln!("{stats}");
     }
     Ok(())
+}
+
+/// Machine, throughput against context, peak RSS. This is the first command
+/// most people run, so every failure it can reach is one line of English with
+/// the offending path in it rather than a panic.
+fn bench(args: &[String]) -> Result<(), String> {
+    let Some(path) = args.first().filter(|a| !a.starts_with('-')) else {
+        return Err("bench wants a model file: inferrs bench <model.gguf>".into());
+    };
+    let flat = |e: Error| e.to_string();
+    let plan = Plan {
+        contexts: contexts(args)?,
+        steps: number(args, &["-n", "--max-tokens"], 16, "-n wants a token count").map_err(flat)?,
+        repeat: number(args, &["--repeat"], 1, "--repeat wants a pass count")
+            .map_err(flat)?
+            .max(1),
+    };
+    let max_seq = number(
+        args,
+        &["--max-seq-len"],
+        MAX_SEQ,
+        "--max-seq-len wants a length",
+    )
+    .map_err(flat)?;
+
+    let named = |e: Error| format!("{path}: {e}");
+    let loading = Instant::now();
+    let (map, _, meta, table) = open(path).map_err(named)?;
+    let tok = Tokenizer::from_metadata(&meta).map_err(named)?;
+    let mut weights = Weights::bind(&meta, &table, &map).map_err(named)?;
+    if flag(args, &["--weights"]) == Some("f32") {
+        weights.dequantize();
+    }
+    let mut session = Session::new(Model::new(weights, max_seq), tok, Sampler::greedy());
+    let load = loading.elapsed();
+
+    // Ahead of the run, so a visitor sees something while the long row is
+    // measured, but after the load, so a bad path is the only thing on screen.
+    println!("{}\n", Machine::probe());
+    let points = bench::measure(&mut session, &plan);
+    println!(
+        "{}",
+        Report {
+            model: path.rsplit('/').next().unwrap_or(path).to_string(),
+            load,
+            threads: threads::decode_threads(),
+            steps: plan.steps,
+            repeat: plan.repeat,
+            points,
+            peak_rss: peak_rss(),
+        }
+    );
+    Ok(())
+}
+
+fn contexts(args: &[String]) -> Result<Vec<usize>, String> {
+    let Some(raw) = flag(args, &["--contexts"]) else {
+        return Ok(BENCH_CONTEXTS.to_vec());
+    };
+    raw.split(',')
+        .map(|s| {
+            s.trim()
+                .parse::<usize>()
+                .map_err(|_| format!("--contexts wants token counts like 32,256,768, not {raw:?}"))
+        })
+        .collect()
 }
 
 fn sampler(args: &[String]) -> gguf::Result<Sampler> {
