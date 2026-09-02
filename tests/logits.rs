@@ -15,8 +15,10 @@ use inferrs::tokenizer::Tokenizer;
 const PROMPT: &str = "The capital of France is";
 const TOLERANCE: f32 = 0.5;
 
-// (file, argmax, [(token id, reference logit)]).
-const EXPECTED: &[(&str, u32, &[(usize, f32)])] = &[
+/// File, expected argmax, and reference logits for a handful of token ids.
+type Case = (&'static str, u32, &'static [(usize, f32)]);
+
+const EXPECTED: &[Case] = &[
     (
         "Llama-160M-Chat-v1.Q8_0.gguf",
         3681,
