@@ -40,7 +40,7 @@ fn main() -> ExitCode {
         Some("compare") => compare(&args[1..]),
         Some("generate") => generate(&args[1..]),
         Some(path) if !path.starts_with('-') && args.iter().any(|a| a == "--tensors") => {
-            tensors(path, args.iter().any(|a| a == "--offsets")).map_err(|e| e.to_string())
+            tensors(path, args.iter().any(|a| a == "--offsets"))
         }
         _ => {
             eprintln!("{USAGE}");
@@ -99,32 +99,52 @@ fn session<'a>(
     Ok(Session::new(Model::new(weights, max_seq), tok, sampler))
 }
 
-fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
-    let (_map, header, meta, table) = open(path)?;
+fn tensors(path: &str, offsets: bool) -> Result<(), String> {
+    let (_map, header, meta, table) = open(path).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    // Formatting into a String cannot fail; sending it out can, and emit is
+    // where that is handled.
+    let _ = listing(&mut out, path, &header, &meta, &table, offsets);
+    emit(&out)
+}
 
-    println!("GGUF File: {path}");
-    println!("  Version: {}", header.version);
+fn listing(
+    out: &mut String,
+    path: &str,
+    header: &Header,
+    meta: &Metadata,
+    table: &TensorTable,
+    offsets: bool,
+) -> std::fmt::Result {
+    writeln!(out, "GGUF File: {path}")?;
+    writeln!(out, "  Version: {}", header.version)?;
     if let Some(arch) = meta.str("general.architecture") {
-        println!("  Architecture: {arch}");
+        writeln!(out, "  Architecture: {arch}")?;
     }
     if let Some(name) = meta.str("general.name") {
-        println!("  Name: {name}");
+        writeln!(out, "  Name: {name}")?;
     }
-    println!("  Tensors: {}", table.len());
-    println!(
+    writeln!(out, "  Tensors: {}", table.len())?;
+    writeln!(
+        out,
         "  Parameters: {}",
         params(table.iter().map(|t| t.elems()).sum())
-    );
-    println!("  Size: {}", size(table.iter().map(|t| t.byte_len()).sum()));
+    )?;
+    writeln!(
+        out,
+        "  Size: {}",
+        size(table.iter().map(|t| t.byte_len()).sum())
+    )?;
     let arch = meta.str("general.architecture").unwrap_or("llama");
-    println!(
+    writeln!(
+        out,
         "  Layers: {}",
         meta.u32(&format!("{arch}.block_count")).unwrap_or(0)
-    );
+    )?;
 
-    println!("\nTensors ({} total):", table.len());
-    println!("{:<60} {:>12}  Dtype", "Name", "Shape");
-    println!("{}", "-".repeat(90));
+    writeln!(out, "\nTensors ({} total):", table.len())?;
+    writeln!(out, "{:<60} {:>12}  Dtype", "Name", "Shape")?;
+    writeln!(out, "{}", "-".repeat(90))?;
 
     // The table is in file order, which is neither alphabetical nor by layer.
     let mut rows: Vec<_> = table.iter().collect();
@@ -137,7 +157,7 @@ fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
             String::new()
         };
         let shape = format!("[{}]", dims.join(", "));
-        println!("{:<60} {shape:>12}  {}{off}", t.name, t.dtype.name());
+        writeln!(out, "{:<60} {shape:>12}  {}{off}", t.name, t.dtype.name())?;
     }
     Ok(())
 }
