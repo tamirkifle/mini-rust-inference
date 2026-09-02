@@ -1,6 +1,5 @@
-//! Shapes over flat f32 buffers. Row-major and always contiguous, because the
-//! forward pass only ever asks two things: which row of this weight, and read
-//! these same numbers under different dims.
+//! Shapes over flat f32 buffers. Row-major and always contiguous: the forward
+//! pass only asks which row of this weight, and read these under other dims.
 
 use std::fmt;
 
@@ -59,7 +58,6 @@ fn row_span(dims: &[usize], index: &[usize]) -> Option<(usize, usize)> {
     Some((row * width, width))
 }
 
-/// A borrowed buffer plus the dims to read it under.
 #[derive(Debug, Clone, Copy)]
 pub struct TensorView<'a> {
     data: &'a [f32],
@@ -93,7 +91,6 @@ impl<'a> TensorView<'a> {
         self.data
     }
 
-    /// The contiguous run along the last axis at `index`.
     pub fn row(&self, index: &[usize]) -> Option<&'a [f32]> {
         let (start, width) = row_span(self.dims, index)?;
         self.data.get(start..start + width)
@@ -235,7 +232,10 @@ mod tests {
     #[test]
     fn dims_that_do_not_fit_the_buffer_are_rejected() {
         let err = Tensor::new(vec![0.0; 7], vec![2, 3]).unwrap_err();
-        assert_eq!(err.to_string(), "shape [2, 3] needs 6 elements, buffer has 7");
+        assert_eq!(
+            err.to_string(),
+            "shape [2, 3] needs 6 elements, buffer has 7"
+        );
 
         let mut t = ramp(&[2, 3]);
         assert!(t.reshape(vec![4, 2]).is_err());
