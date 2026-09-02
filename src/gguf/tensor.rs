@@ -1,9 +1,8 @@
 use super::metadata::read_str;
 use super::{Cursor, Error, Metadata, Result};
 
-/// The three dtypes this engine reads, with their GGUF type ids. The rest of the
-/// ggml table is deliberately missing: a Q4_K file should fail at load rather
-/// than produce a plausible-looking tensor.
+/// The three dtypes this engine reads. The rest of the ggml table is deliberately
+/// missing: a Q4_K file should fail at load, not load into garbage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DType {
     F32,
@@ -40,9 +39,8 @@ impl DType {
     }
 }
 
-/// One row of the tensor table. `offset` is absolute, measured from the start of
-/// the file rather than from the data section, because every caller downstream
-/// indexes the whole mapping.
+/// One row of the table. `offset` is absolute rather than relative to the data
+/// section, because every caller downstream indexes the whole mapping.
 #[derive(Debug, Clone)]
 pub struct TensorInfo {
     pub name: String,
@@ -66,7 +64,6 @@ impl TensorInfo {
     }
 }
 
-/// The tensor table plus the boundary its offsets are measured from.
 #[derive(Debug)]
 pub struct TensorTable {
     tensors: Vec<TensorInfo>,
@@ -74,8 +71,7 @@ pub struct TensorTable {
 }
 
 impl TensorTable {
-    /// `cur` must sit just past the metadata block. Every entry is a name, an
-    /// `n_dims`, that many `u64` dims, a `u32` dtype and a `u64` offset.
+    /// `cur` must sit just past the metadata block.
     pub fn parse(cur: &mut Cursor<'_>, count: u64, meta: &Metadata) -> Result<Self> {
         let mut tensors = Vec::new();
         for _ in 0..count {
@@ -101,10 +97,9 @@ impl TensorTable {
             });
         }
 
-        // Data begins at the first alignment boundary after the table. The key is
-        // absent from all three files in models/, and 32 is what ggml writes then.
-        // Get this wrong and every weight shifts by a few bytes, which loads
-        // without complaint and generates noise.
+        // Data begins at the first alignment boundary after the table; 32 is what
+        // ggml uses when the key is absent, which it is in all three of models/.
+        // Get this wrong and every weight shifts, which loads without complaint.
         let align = meta.u32("general.alignment").unwrap_or(32).max(1);
         let data_start = (cur.pos() as u64).next_multiple_of(u64::from(align));
 
