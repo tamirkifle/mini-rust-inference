@@ -200,7 +200,7 @@ cargo bench --bench kernels
 | naive stride-1 | 3.60 | 25.1 | 50.1 |
 | cache-blocked, serial | 7.91 | 11.4 | 22.8 |
 | cache-blocked + rayon | 7.93 | 11.4 | 22.7 |
-| q8_0 direct | 0.66 | 136.7 | 72.6 |
+| q8_0 direct | 0.66 | 136.3 | 72.4 |
 
 **The blocking is a pessimization, at both shapes.** 120 ms against 83, and 7.91 against
 3.60. `TILE = 64` was chosen to put three live panels inside a 128 KiB L1D, and it does, and
