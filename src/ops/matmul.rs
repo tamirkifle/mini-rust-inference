@@ -1,5 +1,7 @@
 //! One f32 GEMM, `C = A @ B`, both operands row-major and contiguous.
 
+use rayon::prelude::*;
+
 /// Tile edge along all three dimensions. At 64 the three live panels are 48 KiB
 /// together, which sits inside the 128 KiB L1D of an Apple performance core. The
 /// old repo tried 32 and measured it 5x *slower* than the untiled loop at
@@ -16,7 +18,13 @@ pub fn matmul(a: &[f32], b: &[f32], c: &mut [f32], m: usize, k: usize, n: usize)
     if k == 0 || c.is_empty() {
         return;
     }
-    band(a, b, c, k, n);
+    // Bands are whole tiles of rows and they write into disjoint slices, so the
+    // split needs no stitching pass and no work threshold: anything up to 64
+    // rows deep — every decode-shaped call — is one chunk and never leaves the
+    // calling thread.
+    c.par_chunks_mut(TILE * n)
+        .zip(a.par_chunks(TILE * k))
+        .for_each(|(cb, ab)| band(ab, b, cb, k, n));
 }
 
 /// One horizontal band of `C` — up to `TILE` rows — tiled over `k` and `n`.
