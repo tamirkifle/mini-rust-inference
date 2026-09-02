@@ -20,6 +20,8 @@ pub enum Error {
     UnknownType(u32),
     NestedArray,
     NotUtf8,
+    UnknownDtype { id: u32, tensor: String },
+    TensorRange { tensor: String, file_len: u64 },
 }
 
 impl fmt::Display for Error {
@@ -34,6 +36,18 @@ impl fmt::Display for Error {
             Error::UnknownType(t) => write!(f, "metadata value type {t} is not in the GGUF spec"),
             Error::NestedArray => write!(f, "nested arrays are not read"),
             Error::NotUtf8 => write!(f, "metadata string is not UTF-8"),
+            Error::UnknownDtype { id, tensor } => {
+                write!(
+                    f,
+                    "tensor {tensor} has dtype {id}, which is not F32, F16 or Q8_0"
+                )
+            }
+            Error::TensorRange { tensor, file_len } => {
+                write!(
+                    f,
+                    "tensor {tensor} runs past the end of the {file_len}-byte file"
+                )
+            }
         }
     }
 }
