@@ -6,11 +6,8 @@ use memmap2::Mmap;
 
 use super::Result;
 
-/// The model file, mapped read-only for the life of the process.
-///
-/// Nothing downstream owns its weights; a tensor is a `&[u8]` into these pages.
-/// So this value has to outlive every slice taken out of it, which is why it is
-/// a struct that derefs rather than a function returning bytes.
+/// The model file, mapped read-only. Every tensor downstream is a `&[u8]` into
+/// these pages, so the mapping has to outlive all of them.
 pub struct Mapping {
     mmap: Mmap,
 }
@@ -18,9 +15,8 @@ pub struct Mapping {
 impl Mapping {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         let file = File::open(path)?;
-        // SAFETY: the map is private and read-only. Another process truncating
-        // the file under us would fault on access; a model file is not
-        // something this crate or llama.cpp writes to after it is built.
+        // SAFETY: private read-only map. A writer truncating the file under us
+        // would fault on access; nothing rewrites a model file after it is built.
         let mmap = unsafe { Mmap::map(&file)? };
         Ok(Self { mmap })
     }

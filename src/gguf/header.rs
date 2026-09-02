@@ -1,10 +1,7 @@
 use super::{Error, Result};
 
-/// A read position in the mapped file.
-///
-/// Every read is bounds-checked here so that no caller further down has to
-/// remember to do it. Lengths in GGUF come out of the file itself, so a corrupt
-/// one has to fail as `Truncated` rather than index past the mapping.
+/// A bounds-checked read position in the mapped file. GGUF lengths are read out
+/// of the file, so a corrupt one has to fail as `Truncated`, not index past it.
 pub struct Cursor<'a> {
     data: &'a [u8],
     pos: usize,
@@ -20,8 +17,7 @@ impl<'a> Cursor<'a> {
     }
 
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        // Checked: a bogus 64-bit length from the file would otherwise wrap the
-        // add and land back inside the mapping.
+        // Checked: a bogus 64-bit length would otherwise wrap the add back in bounds.
         let end = self.pos.checked_add(n).filter(|&e| e <= self.data.len());
         let end = end.ok_or(Error::Truncated {
             want: n,
@@ -41,8 +37,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Magic, version, and the two counts. 24 bytes, fixed, so the metadata block
-/// always starts at offset 24.
+/// Magic, version, and the two counts. Fixed at 24 bytes, so metadata starts there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
     pub version: u32,
@@ -58,8 +53,7 @@ impl Header {
         }
         let version = cur.u32()?;
         // v1 wrote 32-bit counts and v2 changed the string encoding under them.
-        // llama.cpp has emitted v3 since late 2023; supporting the older two
-        // means two more parse paths that no file in models/ exercises.
+        // Neither file shape appears in models/, so both would be untested paths.
         if version != 3 {
             return Err(Error::UnsupportedVersion(version));
         }
