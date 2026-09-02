@@ -36,3 +36,29 @@ impl DType {
         }
     }
 }
+
+/// One row of the tensor table. `offset` is absolute, measured from the start of
+/// the file rather than from the data section, because every caller downstream
+/// indexes the whole mapping.
+#[derive(Debug, Clone)]
+pub struct TensorInfo {
+    pub name: String,
+    pub dims: Vec<u64>,
+    pub dtype: DType,
+    pub offset: u64,
+}
+
+impl TensorInfo {
+    pub fn elems(&self) -> u64 {
+        self.dims.iter().product()
+    }
+
+    /// GGUF writes dimensions fastest-varying first, so `dims[0]` is the input
+    /// width of a weight matrix and the axis quantization blocks run along. ggml
+    /// only writes a quantized tensor when `dims[0]` is a whole number of blocks,
+    /// which is why the division below can never drop a partial one.
+    pub fn byte_len(&self) -> u64 {
+        let (per_block, bytes) = self.dtype.block();
+        self.elems() / per_block * bytes
+    }
+}
