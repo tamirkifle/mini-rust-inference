@@ -177,7 +177,7 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Rust 1.85, no build script, no features. 98 tests, of which the ones needing a GGUF skip
+Rust 1.85, no build script, no features. 96 tests, of which the ones needing a GGUF skip
 themselves when `models/` is absent, which is what CI does on ubuntu and macos-14. The model
 files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
 TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
