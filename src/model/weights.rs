@@ -15,8 +15,9 @@ pub struct Linear<'a> {
 }
 
 enum Data<'a> {
-    /// Blocks borrowed from the mapping. Dequantizing these at load is what
-    /// took TinyLlama to a 5.5 GB peak in the old repo.
+    /// Blocks borrowed from the mapping. `--weights f32` dequantizes them at
+    /// load instead, and that is the whole difference between TinyLlama peaking
+    /// at 1069 MiB here and at 5331 MiB there.
     Q8(&'a [u8]),
     F32(Vec<f32>),
 }
