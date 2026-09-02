@@ -88,6 +88,11 @@ state cannot land on one of them. Transcripts in
 `bench/results/context-sweep.160m.task23.txt` and `context-sweep.tinyllama.task23.txt`. Idle
 sat between 91.9% and 95.4% across these runs; the harness refuses below 70%.
 
+The f32 row was re-measured on its own after `matmul_nt` gained its lane split, at 91.3% to
+93.9% idle, in `bench/results/context-sweep.Llama-160M-Chat-v1.Q8_0.task25.txt`. The two
+q8_0 rows are from the earlier run and did not need repeating: that path calls `matmul_q8`
+and `bench/harness/tokdiff.sh` returns the same nine of twelve token streams it did before.
+
 ```
 FLAGS="--weights f32" bench/harness/context-sweep.sh \
   Llama-160M-Chat-v1.Q8_0.gguf "160M f32" f32 32 195 395 795
@@ -96,11 +101,16 @@ FLAGS="--weights f32" bench/harness/context-sweep.sh \
 | model | weights | ctx 37 | ctx 200 | ctx 400 | ctx 800 | falloff |
 |---|---|---:|---:|---:|---:|---:|
 | Llama-160M | q8_0 | 155.0 | 143.7 | 132.6 | 118.6 | -23.5% |
-| Llama-160M | f32 | 48.8 | 46.2 | 45.1 | 43.4 | -11.1% |
+| Llama-160M | f32 | 93.0 | 86.7 | 84.2 | 77.6 | -16.6% |
 | TinyLlama-1.1B | q8_0 | 35.7 | 34.4 | 33.5 | 31.9 | -10.6% |
 
 tok/s, median of three. Min and max are within 1.25% of the median at every point but
-TinyLlama at ctx 200, where one run read 35.0 against a 34.4 median, 1.7% high.
+TinyLlama at ctx 200, where one run read 35.0 against a 34.4 median, 1.7% high, and 160M f32
+at ctx 37, where 94.7 against a 93.0 median is 1.8% high on a 0.34 s run.
+
+The f32 row is where the lane split shows up end to end: 48.8, 46.2, 45.1 and 43.4 tok/s
+before it. That is 1.91x at ctx 37 and 1.79x at ctx 800, and the multiple shrinks because
+attention is untouched and takes a growing share of the step.
 
 So a bare throughput number is worthless here, and the arm that quotes best is the arm that
 decays worst. The percentages disagree; the underlying cost does not. Divide the added
@@ -109,16 +119,18 @@ milliseconds per token by the 763 tokens of context between the first column and
 | model | weights | ms/tok at ctx 37 | ms/tok at ctx 800 | µs per context token |
 |---|---|---:|---:|---:|
 | Llama-160M | q8_0 | 6.45 | 8.43 | 2.60 |
-| Llama-160M | f32 | 20.49 | 23.04 | 3.34 |
+| Llama-160M | f32 | 10.75 | 12.89 | 2.80 |
 | TinyLlama-1.1B | q8_0 | 28.01 | 31.35 | 4.38 |
 
-Those three slopes span 1.7x while the base costs span 4.3x. Attention is f32 in every arm
+Those three slopes span 1.6x while the base costs span 4.3x. Attention is f32 in every arm
 and linear in context, so quantizing the weights takes work out of the constant term and
-leaves the linear one where it was. The 160M Q8_0 arm is 3.18x faster than its f32 arm at a
-37-token context and 2.73x faster at 800, and the shrinking multiple is the same fact as the
-steeper falloff.
+leaves the linear one where it was. The 160M Q8_0 arm is 1.67x faster than its f32 arm at a
+37-token context and 1.53x faster at 800, and the shrinking multiple is the same fact as the
+steeper falloff. Before the lane split those two figures were 3.18x and 2.73x, so most of
+what the Q8_0 kernel appeared to be winning was a latency-bound f32 kernel and not the
+quantization.
 
-The old engine measured 44% and 24% for these two arms rather than 23.5% and 11.1%. Same
+The old engine measured 44% and 24% for these two arms rather than 23.5% and 16.6%. Same
 direction, roughly half the magnitude, on a different attention implementation. I did not
 chase the difference.
 
