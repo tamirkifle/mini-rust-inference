@@ -110,15 +110,15 @@ tokens of context cost 2.60 µs/token on the q8_0 arm against 3.34 µs/token on 
 startup, so the page faults land in the first forward pass instead. A load time exists at
 all only on the f32 arm, which has to allocate and fill a second buffer before it starts.
 
-**The f32 kernel is the weak one, and the ladder now says so.** Medians of three release
-invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight: a serial
-dot-product baseline at 40.86 ms, `matmul_nt` at 4.89 ms, `matmul_q8` at 0.65 ms, spread
-1.01x to 1.18x within a run. At 1024^3 the same order holds, at 876.70, 188.26 and 52.95
-ms. Rayon is worth 4.7x to `matmul_nt` on ten cores and Q8_0 another 3.6x on a quarter of
-the weight bytes. What neither f32 rung gets is vectorization: 2.4 GFLOP/s serial, against
-the 25.7 GFLOP/s the same loop over a pre-transposed weight measured before that kernel was
-deleted for having no caller. An f32 dot accumulating into one scalar cannot be
-reassociated, which is the likely reason and is not confirmed against the disassembly.
+**The f32 kernel was waiting on an adder, and the ladder says so.** Medians of three
+release invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight: a
+serial dot-product baseline at 41.75 ms, `matmul_nt` at 1.68 ms, `matmul_q8` at 0.69 ms. At
+1024^3 the same order holds, at 893.62, 81.72 and 49.45 ms. Rayon is worth 4.77x to
+`matmul_nt` on ten cores and Q8_0 another 2.4x on a quarter of the weight bytes. The
+disassembly of the linked binary showed the dot product running one `fadd` per element on a
+single dependency chain, 2.6 cycles apiece, because f32 addition is not associative and
+LLVM may not split a `sum()`. Eight independent accumulators are worth 2.29x at 1024^3 and
+2.98x at the decode shape with the thread count unchanged.
 
 **The default thread width is past the optimum for both models.** Forced through
 `INFERRS_DECODE_THREADS`, the 160M model peaks at 4 threads and TinyLlama at 8, so running
