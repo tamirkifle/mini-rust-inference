@@ -1,0 +1,27 @@
+### decode pool width gate: baseline inferrs vs inferrs
+date: 2026-09-02T09:47:15Z   host: Tamirs-MacBook-Pro-3.local
+cpu : MacBookPro18,3, 10 cpu
+bin : ~/.cargo/shared_target/release/inferrs
+idle before      : CPU idle: 87.56%
+reclaimable before: 5827 MB   swap free: 1579 MB
+  160M                   t=default IDENTICAL
+  160M                   t=1       IDENTICAL
+  160M                   t=2       IDENTICAL
+  160M                   t=3       IDENTICAL
+  160M                   t=5       IDENTICAL
+  160M                   t=7       IDENTICAL
+  160M deep-ctx          t=default IDENTICAL
+  160M deep-ctx          t=1       IDENTICAL
+  160M deep-ctx          t=2       IDENTICAL
+  160M deep-ctx          t=3       IDENTICAL
+  160M deep-ctx          t=5       IDENTICAL
+  160M deep-ctx          t=7       IDENTICAL
+  TinyLlama              t=default IDENTICAL
+  TinyLlama              t=1       IDENTICAL
+  TinyLlama              t=2       IDENTICAL
+  TinyLlama              t=3       IDENTICAL
+  TinyLlama              t=5       IDENTICAL
+  TinyLlama              t=7       IDENTICAL
+PASS=18 FAIL=0
+idle after       : CPU idle: 90.59%
+reclaimable after: 5369 MB
