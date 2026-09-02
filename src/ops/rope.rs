@@ -35,10 +35,6 @@ impl RopeTable {
     /// Rotate every head in `x` to `pos`, in place. `x` is one token's Q or K,
     /// `n_heads * head_dim` contiguous floats; the caller loops over tokens.
     pub fn apply(&self, x: &mut [f32], pos: usize) {
-        self.rotate(x, pos, 1.0);
-    }
-
-    fn rotate(&self, x: &mut [f32], pos: usize, sin_sign: f32) {
         assert_eq!(x.len() % self.head_dim, 0, "x must be whole heads");
         assert!(pos < self.max_pos(), "position {pos} outside the table");
         let half = self.head_dim / 2;
@@ -49,7 +45,7 @@ impl RopeTable {
             // convert_hf_to_gguf permutes wq/wk on the way in to suit it.
             // Half-split pairing on these weights reads as fluent garbage.
             for i in 0..half {
-                let (c, s) = (self.cos[row + i], sin_sign * self.sin[row + i]);
+                let (c, s) = (self.cos[row + i], self.sin[row + i]);
                 let (x0, x1) = (head[2 * i], head[2 * i + 1]);
                 head[2 * i] = x0 * c - x1 * s;
                 head[2 * i + 1] = x0 * s + x1 * c;
@@ -64,6 +60,21 @@ mod tests {
 
     // Two heads of four, so the golden case also catches a head-stride slip.
     const X: [f32; 8] = [0.5, -1.25, 3.0, 0.75, -2.0, 0.25, 1.5, -0.5];
+
+    /// The inverse rotation, spelled out rather than taken from `apply` with a
+    /// flipped sine. Sharing the loop would let a wrong table row or a wrong
+    /// pairing cancel itself out across the two directions.
+    fn unrotate(table: &RopeTable, x: &mut [f32], pos: usize) {
+        let half = table.head_dim / 2;
+        for head in x.chunks_exact_mut(table.head_dim) {
+            for i in 0..half {
+                let (c, s) = (table.cos[pos * half + i], table.sin[pos * half + i]);
+                let (x0, x1) = (head[2 * i], head[2 * i + 1]);
+                head[2 * i] = x0 * c + x1 * s;
+                head[2 * i + 1] = x1 * c - x0 * s;
+            }
+        }
+    }
 
     fn close(got: &[f32], want: &[f32]) {
         for (i, (&g, &w)) in got.iter().zip(want).enumerate() {
@@ -126,7 +137,7 @@ mod tests {
             let mut x = x0.clone();
             table.apply(&mut x, pos);
             assert!(x != x0, "position {pos} did nothing");
-            table.rotate(&mut x, pos, -1.0);
+            unrotate(&table, &mut x, pos);
             close(&x, &x0);
         }
     }
