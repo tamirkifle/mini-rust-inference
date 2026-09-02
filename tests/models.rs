@@ -1,11 +1,9 @@
-//! Header counts read from the three files in `models/`, checked against what
-//! llama.cpp reports for them. Skipped when the models are not present — they
-//! are a gitignored symlink into another checkout.
+//! Header counts for the three files in `models/`, against what llama.cpp
+//! reports. Skipped when they are absent; models/ is a gitignored symlink.
 
 use inferrs::gguf::{Cursor, Header, Mapping};
 
-// tensor count, metadata count. From `llm <model> --tensors` and from
-// tools/, not from this crate.
+// Tensor count, metadata count, read off `llm <model> --tensors`.
 const EXPECTED: &[(&str, u64, u64)] = &[
     ("Llama-160M-Chat-v1.Q8_0.gguf", 111, 38),
     ("SmolLM2-135M-Instruct-Q8_0.gguf", 272, 37),
