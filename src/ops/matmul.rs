@@ -52,3 +52,76 @@ fn axpy(c: &mut [f32], b: &[f32], s: f32) {
         *cv += s * bv;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The definition, `c[i,j] = sum_p a[i,p] * b[p,j]`, in the order the
+    /// definition is written. It sums along a different axis order than the
+    /// tiled kernel does, so agreement is evidence and not a shared bug.
+    fn naive(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+        let mut c = vec![0.0; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0;
+                for p in 0..k {
+                    acc += a[i * k + p] * b[p * n + j];
+                }
+                c[i * n + j] = acc;
+            }
+        }
+        c
+    }
+
+    fn noise(len: usize, seed: u32) -> Vec<f32> {
+        let mut s = seed | 1;
+        (0..len)
+            .map(|_| {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            })
+            .collect()
+    }
+
+    /// Per-element relative error is noise where a dot product of signed inputs
+    /// lands near zero, so scale the worst absolute error by the largest value
+    /// in the reference instead.
+    fn rel_err(got: &[f32], want: &[f32]) -> f32 {
+        let scale = want.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let worst = got
+            .iter()
+            .zip(want)
+            .fold(0.0f32, |m, (&g, &w)| m.max((g - w).abs()));
+        worst / scale.max(f32::MIN_POSITIVE)
+    }
+
+    fn check(m: usize, k: usize, n: usize) -> f32 {
+        let (a, b) = (noise(m * k, 7), noise(k * n, 31));
+        let mut c = vec![f32::NAN; m * n];
+        matmul(&a, &b, &mut c, m, k, n);
+        rel_err(&c, &naive(&a, &b, m, k, n))
+    }
+
+    #[test]
+    fn square_case_tracks_the_naive_sum() {
+        let err = check(128, 128, 128);
+        assert!(err < 1e-5, "relative error {err}");
+    }
+
+    #[test]
+    fn shapes_that_straddle_the_tile_edge() {
+        // 70 rows is one full band plus a 6-row remainder, and 101 and 37 both
+        // leave a partial tile along k and along n.
+        for (m, k, n) in [(70, 101, 37), (65, 1, 65), (130, 200, 77), (3, 300, 8)] {
+            let err = check(m, k, n);
+            assert!(err < 1e-5, "{m}x{k}x{n}: relative error {err}");
+        }
+    }
+
+    #[test]
+    fn decode_shape_is_one_row_against_a_whole_weight() {
+        let err = check(1, 768, 2000);
+        assert!(err < 1e-5, "relative error {err}");
+    }
+}
