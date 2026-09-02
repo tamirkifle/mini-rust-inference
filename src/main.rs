@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -53,6 +54,18 @@ fn main() -> ExitCode {
             eprintln!("inferrs: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Bulk output, with the two ways a stdout write fails kept apart. A reader
+/// that has seen enough closes the pipe, which is what `--tensors | head` does,
+/// and that is a finished run, not the panic `println!` raises on EPIPE.
+fn emit(text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => Err(format!("stdout: {e}")),
     }
 }
 
@@ -178,9 +191,9 @@ fn generate(args: &[String]) -> Result<(), String> {
         // One line, space separated, and nothing else on stdout: the gate
         // diffs `tail -1` of two builds.
         let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
-        println!("{}", ids.join(" "));
+        emit(&format!("{}\n", ids.join(" ")))?;
     } else {
-        println!("{}", session.tokenizer().decode(&ids));
+        emit(&format!("{}\n", session.tokenizer().decode(&ids)))?;
     }
     // Stats go to stderr so a piped run still gets only the tokens.
     if args.iter().any(|a| a == "--stats") {
@@ -220,10 +233,10 @@ fn bench(args: &[String]) -> Result<(), String> {
 
     // Ahead of the run, so a visitor sees something while the long row is
     // measured, but after the load, so a bad path is the only thing on screen.
-    println!("{}\n", Machine::probe());
+    emit(&format!("{}\n\n", Machine::probe()))?;
     let points = bench::measure(&mut session, &plan);
-    println!(
-        "{}",
+    emit(&format!(
+        "{}\n",
         Report {
             model: path.rsplit('/').next().unwrap_or(path).to_string(),
             load,
@@ -233,7 +246,7 @@ fn bench(args: &[String]) -> Result<(), String> {
             points,
             peak_rss: peak_rss(),
         }
-    );
+    ))?;
     Ok(())
 }
 
@@ -276,15 +289,15 @@ fn compare(args: &[String]) -> Result<(), String> {
             failed.first().unwrap_or(&"no prompts")
         ));
     }
-    println!(
-        "{}",
+    emit(&format!(
+        "{}\n",
         compare::Report {
             model: path.rsplit('/').next().unwrap_or(path).to_string(),
             bin,
             steps: reference.steps,
             rows,
         }
-    );
+    ))?;
     Ok(())
 }
 
