@@ -1,10 +1,11 @@
 //! Decode runs in a private rayon pool capped at 16 threads; prefill keeps the
 //! global pool, being compute-bound and actually scaling. Capping is the
 //! finding: decode peaked at 16 on every machine from 20 to 128 cores, and
-//! degraded up to 2x past that. The 16 is not tuned. The optimum moves with
-//! model size, not core count -- the first TinyLlama-1.1B sweep peaked at 32,
-//! so this costs the 1.1B model ~10%. That makes it the wrong shape, not just
-//! a possibly wrong number. `INFERRS_DECODE_THREADS` overrides; 0 uncaps.
+//! degraded up to 2x past that. The 16 itself is not tuned: the optimum moves
+//! with model size rather than core count, and the first TinyLlama-1.1B sweep
+//! peaked at 32, so this constant costs the 1.1B model about 10%. One number
+//! cannot serve two models whose optima differ by 2x. `INFERRS_DECODE_THREADS`
+//! overrides it, and 0 uncaps.
 
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -14,7 +15,7 @@ pub const DECODE_MAX_THREADS: usize = 16;
 pub const DECODE_THREADS_ENV: &str = "INFERRS_DECODE_THREADS";
 
 /// `None` means "stay on the global pool", the answer whenever a cap would not
-/// actually narrow it -- idle threads in a second pool buy nothing.
+/// actually narrow it — idle threads in a second pool buy nothing.
 fn resolve(available: usize, requested: Option<usize>) -> Option<usize> {
     let cap = match requested {
         Some(0) => return None,
