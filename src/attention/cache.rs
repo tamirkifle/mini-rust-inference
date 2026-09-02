@@ -71,3 +71,78 @@ impl KvCache {
         self.heads
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(len: usize, seed: u32) -> Vec<f32> {
+        let mut s = seed | 1;
+        (0..len)
+            .map(|_| {
+                s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (s >> 8) as f32 / (1u32 << 23) as f32 - 1.0
+            })
+            .collect()
+    }
+
+    fn heads(n_heads: usize, n_kv_heads: usize) -> Heads {
+        Heads {
+            n_heads,
+            n_kv_heads,
+            head_dim: 8,
+        }
+    }
+
+    /// The gate for this module. Wrong row or layer arithmetic in the cache
+    /// still produces plausible numbers; it shows up as text that degrades a
+    /// couple of hundred tokens in, which no smaller test would catch.
+    #[test]
+    fn cached_decode_matches_recomputing_the_prefix_each_step() {
+        let h = heads(32, 4);
+        let (dim, kv) = (h.dim(), h.kv_dim());
+        let steps = 16;
+        let mut cache = KvCache::new(3, steps, h);
+        let qkv: Vec<_> = (0..3)
+            .map(|layer| {
+                let seed = 1 + 10 * layer as u32;
+                (
+                    noise(steps * dim, seed),
+                    noise(steps * kv, seed + 3),
+                    noise(steps * kv, seed + 5),
+                )
+            })
+            .collect();
+        // Layer inner, position outer: that is the order the forward pass
+        // writes in, and the order that catches two layers sharing a plane.
+        for t in 0..steps {
+            for (layer, (q, k, v)) in qkv.iter().enumerate() {
+                let mut cached = vec![f32::NAN; dim];
+                cache.attend(
+                    layer,
+                    t,
+                    &mut cached,
+                    &q[t * dim..][..dim],
+                    &k[t * kv..][..kv],
+                    &v[t * kv..][..kv],
+                );
+                // No cache: attend over positions 0..=t from scratch and keep
+                // the row for t, which is what the cache claims to shortcut.
+                let mut scratch = vec![0.0f32; (t + 1) * dim];
+                attend(
+                    &mut scratch,
+                    &q[..(t + 1) * dim],
+                    &k[..(t + 1) * kv],
+                    &v[..(t + 1) * kv],
+                    h,
+                    0,
+                );
+                assert_eq!(
+                    cached.as_slice(),
+                    &scratch[t * dim..],
+                    "layer {layer} position {t}"
+                );
+            }
+        }
+    }
+}
