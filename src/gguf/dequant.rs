@@ -53,3 +53,20 @@ fn q8_0(src: &[u8], out: &mut [f32]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The float paths have no golden file behind them, so what is worth
+    /// pinning is the byte order: a big-endian read of these turns 1.0 into a
+    /// denormal and -2.0 into a NaN, and neither would look wrong in a tensor.
+    #[test]
+    fn floats_are_read_little_endian() {
+        let mut out = [0.0f32; 2];
+        dequantize_into(DType::F32, &[0, 0, 0x80, 0x3f, 0, 0, 0, 0xc0], &mut out);
+        assert_eq!(out, [1.0, -2.0]);
+        dequantize_into(DType::F16, &[0x00, 0x3c, 0x00, 0xc0], &mut out);
+        assert_eq!(out, [1.0, -2.0]);
+    }
+}
