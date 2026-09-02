@@ -142,3 +142,42 @@ quantized.
 - No throughput floor is enforced in the test suite. `forty_tokens` asserts only that the
   clock advanced, so `bench/FINDINGS.md` is the only guard against a decode regression.
 - The harness is macOS-only, and every measurement here came off one laptop.
+
+## Reproducing the numbers
+
+The scripts in `bench/harness/` produced every table above and each writes its transcript
+into `bench/results/`. They refuse to run below 70% idle, read CPU from `top -l 2` rather
+than `ps`, and alternate A/B arms instead of running three of one and then three of the
+other.
+
+```
+bench/harness/context-sweep.sh Llama-160M-Chat-v1.Q8_0.gguf "160M q8" q8 32 195 395 795
+bench/harness/bench.sh Llama-160M-Chat-v1.Q8_0.gguf "160M q8" 32 512 q8
+bench/harness/llamacpp-ref.sh Llama-160M-Chat-v1.Q8_0.gguf 32 195 795
+cargo bench --bench kernels
+```
+
+Run `bench/harness/watchdog.sh` alongside anything that touches TinyLlama at
+`--weights f32`. That arm peaks at 5.36 GB on a 16 GiB machine and has been OOM-killed.
+
+The Q8_0 dequant tests compare against `tools/gguf_q8_golden.py`, which is written from the
+ggml spec and not from this crate. A round-trip through this crate's own encoder proves
+self-consistency and would pass for any bijection between bytes and elements, which is how
+the older engine shipped a Q4_0 reader that permuted every block and never failed a test.
+
+## Building
+
+```
+cargo build --release
+cargo test --all-targets
+```
+
+Rust 1.85, no build script, no features. 105 tests, of which the ones that need a GGUF skip
+themselves when `models/` is absent, which is what CI does on ubuntu and macos-14. The model
+files are not in the repo: `models/` is a gitignored symlink to wherever you keep them, and
+the three used here are Llama-160M-Chat-v1, TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all
+Q8_0 from Hugging Face.
+
+## License
+
+MIT.
