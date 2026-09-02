@@ -310,14 +310,17 @@ that directly by running the same product in a 1-thread and an 8-thread pool.
 
 `bench/harness/bench.sh` per model per weight arm: a 6-token prompt with `-n 32` for load
 and decode, then the 388-token prompt with `-n 1` so the wall clock is prefill. Three
-invocations, medians below, transcript in `bench/results/bench.task23.txt`.
+invocations, medians below, transcript in `bench/results/bench.task23.txt`. The two f32 rows
+were re-taken after the `matmul_nt` lane split, at 92.3% to 94.1% idle, in
+`bench/results/bench.Llama-160M-Chat-v1.Q8_0.task25.txt` and
+`bench.tinyllama-1.1b-chat-v1.0.Q8_0.task25.txt`.
 
 | model | weights | load | prefill (388 tok) | peak RSS, short | peak RSS, 388 tok |
 |---|---|---:|---:|---:|---:|
 | Llama-160M | q8_0 | 0.00s | 192.3 tok/s | 156 MiB | 197 MiB |
-| Llama-160M | f32 | 0.08s | 54.0 tok/s | 800 MiB | 840 MiB |
+| Llama-160M | f32 | 0.08s | 128.3 tok/s | 800 MiB | 840 MiB |
 | TinyLlama-1.1B | q8_0 | 0.01s | 39.0 tok/s | 1069 MiB | 1116 MiB |
-| TinyLlama-1.1B | f32 | 0.92s | 7.9 tok/s | 5331 MiB | 5362 MiB |
+| TinyLlama-1.1B | f32 | 0.51s | 23.8 tok/s | 5331 MiB | 5377 MiB |
 
 Read down one column at a time. In the 388-token column, Q8_0 direct costs 4.8x less memory
 than dequantizing to f32 on TinyLlama and 4.3x less on the 160M model; the short-prompt column
@@ -328,8 +331,14 @@ times opening a file and parsing a tensor table, and the page faults land on the
 pass instead. A load time exists at all only on the f32 arm, which has to allocate and fill a
 second buffer before it can start.
 
-The TinyLlama f32 arm peaks at 5362 MiB on a 16 GiB machine and it has been OOM-killed
-before. These three runs survived with 5.2 GB reclaimable at the start and the watchdog
+Prefill on the f32 arms is 2.38x and 3.01x what it was before the lane split, against 54.0
+and 7.9 tok/s. Prefill calls `matmul_nt` at m = 388, so it collects the same change decode
+does. The load column is unchanged in what it measures but noisier than the table admits:
+TinyLlama f32 read 2.02s, 0.51s and 0.51s across the three invocations, and that first
+number is page-in, not dequantization.
+
+The TinyLlama f32 arm peaks at 5377 MiB on a 16 GiB machine and it has been OOM-killed
+before. These three runs survived with 6.6 GB reclaimable at the start and the watchdog
 attached; the result should not be read as "this configuration is safe to run".
 
 Prefill runs the same kernels at m=388 rather than m=1, and the 388-token q8_0 prefill is
