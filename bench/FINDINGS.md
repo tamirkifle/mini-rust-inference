@@ -243,8 +243,9 @@ worse batching payoff than the shape suggests, and I have not looked into why.
 
 ## Against llama.cpp on the same files
 
-llama.cpp build 8240 (`d088d5b74`) from homebrew, same GGUF files, `-ngl 0` to keep it off the GPU, greedy,
-`-t 10`. Three invocations per point, transcript in `bench/results/llamacpp-ref.task23.txt`.
+llama.cpp build 8240 (`d088d5b74`) from homebrew, same GGUF files, `-ngl 0` to keep it off
+the GPU, greedy, `-t 10`. Three invocations per point, transcript in
+`bench/results/llamacpp-ref.task23.txt`.
 
 | model | context | inferrs, 10 threads | llama.cpp | ratio |
 |---|---:|---:|---:|---:|
