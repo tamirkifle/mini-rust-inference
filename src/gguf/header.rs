@@ -70,3 +70,53 @@ impl Header {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header_bytes(magic: &[u8; 4], version: u32) -> Vec<u8> {
+        let mut v = magic.to_vec();
+        v.extend_from_slice(&version.to_le_bytes());
+        v.extend_from_slice(&7u64.to_le_bytes());
+        v.extend_from_slice(&3u64.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn parses_a_well_formed_header() {
+        let bytes = header_bytes(b"GGUF", 3);
+        let mut cur = Cursor::new(&bytes);
+        let h = Header::parse(&mut cur).unwrap();
+        assert_eq!((h.tensor_count, h.metadata_count), (7, 3));
+        assert_eq!(cur.pos(), 24);
+    }
+
+    #[test]
+    fn short_file_is_truncated_not_a_panic() {
+        for len in 0..24 {
+            let bytes = &header_bytes(b"GGUF", 3)[..len];
+            let err = Header::parse(&mut Cursor::new(bytes)).unwrap_err();
+            assert!(
+                matches!(err, Error::Truncated { .. }),
+                "len {len} gave {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrong_magic_is_reported_with_the_bytes() {
+        let bytes = header_bytes(b"GGML", 3);
+        match Header::parse(&mut Cursor::new(&bytes)) {
+            Err(Error::BadMagic(m)) => assert_eq!(&m, b"GGML"),
+            other => panic!("expected BadMagic, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn version_two_is_rejected() {
+        let bytes = header_bytes(b"GGUF", 2);
+        let err = Header::parse(&mut Cursor::new(&bytes)).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedVersion(2)), "got {err:?}");
+    }
+}
