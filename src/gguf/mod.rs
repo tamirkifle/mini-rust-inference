@@ -9,7 +9,7 @@ mod tensor;
 pub use header::{Cursor, Header};
 pub use metadata::{Metadata, Value};
 pub use mmap::Mapping;
-pub use tensor::DType;
+pub use tensor::{DType, TensorInfo, TensorTable};
 
 use std::fmt;
 

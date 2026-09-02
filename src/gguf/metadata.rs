@@ -46,7 +46,7 @@ impl Value {
 
 /// u64 length then raw bytes. No NUL, and the length is file-controlled, so
 /// `take` has to see it before anything is allocated.
-fn read_str(cur: &mut Cursor<'_>) -> Result<String> {
+pub(super) fn read_str(cur: &mut Cursor<'_>) -> Result<String> {
     let len = cur.u64()?;
     let bytes = cur.take(usize::try_from(len).unwrap_or(usize::MAX))?;
     String::from_utf8(bytes.to_vec()).map_err(|_| Error::NotUtf8)
