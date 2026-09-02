@@ -2,9 +2,11 @@
 //! weight blob. Everything is read through an mmap and never copied.
 
 mod header;
+mod metadata;
 mod mmap;
 
 pub use header::{Cursor, Header};
+pub use metadata::Value;
 pub use mmap::Mapping;
 
 use std::fmt;
