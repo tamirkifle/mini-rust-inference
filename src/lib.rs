@@ -1,4 +1,5 @@
 pub mod attention;
+pub mod bench;
 pub mod gguf;
 pub mod model;
 pub mod ops;
