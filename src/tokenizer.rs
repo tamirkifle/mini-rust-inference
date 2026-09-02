@@ -2,7 +2,7 @@
 //! list with a score each, merged greedily by score. A GPT-2 style `merges`
 //! vocabulary is a different algorithm and gets rejected at load.
 
-use std::cmp::Ordering;
+use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::gguf::{Error, Metadata, Result, Value};
@@ -103,28 +103,29 @@ impl Tokenizer {
             self.offer(&text, &syms, i - 1, i, &mut queue);
         }
 
-        while let Some(cand) = queue.pop() {
-            let left = &syms[cand.left];
+        while let Some(Bigram { left: at, len, .. }) = queue.pop() {
+            let at = at.0;
+            let left = &syms[at];
             let right = match usize::try_from(left.next) {
                 Ok(r) => &syms[r],
                 Err(_) => continue,
             };
             // The queue keeps entries that a later merge invalidated. Both ends
             // still being their original length is what makes this one live.
-            if left.len == 0 || left.len + right.len != cand.len {
+            if left.len == 0 || left.len + right.len != len {
                 continue;
             }
 
             let (dead, next) = (left.next as usize, right.next);
-            syms[cand.left].len = cand.len;
-            syms[cand.left].next = next;
+            syms[at].len = len;
+            syms[at].next = next;
             syms[dead].len = 0;
             if let Ok(n) = usize::try_from(next) {
-                syms[n].prev = cand.left as i32;
-                self.offer(&text, &syms, cand.left, n, &mut queue);
+                syms[n].prev = at as i32;
+                self.offer(&text, &syms, at, n, &mut queue);
             }
-            if let Ok(p) = usize::try_from(syms[cand.left].prev) {
-                self.offer(&text, &syms, p, cand.left, &mut queue);
+            if let Ok(p) = usize::try_from(syms[at].prev) {
+                self.offer(&text, &syms, p, at, &mut queue);
             }
         }
 
@@ -150,8 +151,8 @@ impl Tokenizer {
         let joined = &text[syms[left].start..syms[left].start + len];
         if let Some(&id) = self.ids.get(joined) {
             q.push(Bigram {
-                score: self.scores[id as usize],
-                left,
+                key: score_key(self.scores[id as usize]),
+                left: Reverse(left),
                 len,
             });
         }
@@ -190,33 +191,22 @@ struct Sym {
     next: i32,
 }
 
-/// Ordered highest score first, ties toward the left, which is the order
-/// llama.cpp's spm priority queue pops in.
+/// Popped highest score first, ties toward the left, which is the order
+/// llama.cpp's spm priority queue uses.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Bigram {
-    score: f32,
-    left: usize,
+    key: u32,
+    left: Reverse<usize>,
     len: usize,
 }
 
-impl Ord for Bigram {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.score
-            .partial_cmp(&other.score)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| other.left.cmp(&self.left))
+/// An f32's bits reordered into a u32 that sorts the same way: invert a
+/// negative, set the sign bit on a positive. Scores are -inf but never NaN.
+fn score_key(score: f32) -> u32 {
+    let bits = score.to_bits();
+    if score < 0.0 {
+        !bits
+    } else {
+        bits | 0x8000_0000
     }
 }
-
-impl PartialOrd for Bigram {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for Bigram {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for Bigram {}
