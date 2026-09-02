@@ -82,6 +82,46 @@ impl<'a> Model<'a> {
     pub fn max_seq(&self) -> usize {
         self.cache.max_seq()
     }
+
+    /// Logits for the last of `tokens`, which occupy positions `pos ..`. Only
+    /// that row is unembedded: the vocab projection is the widest matmul in
+    /// the pass and sampling reads one row of it.
+    ///
+    /// Calling again with a lower `pos` rewinds, no bookkeeping needed — a
+    /// query only ever reads cache rows at or before its own position, so
+    /// the stale tail beyond `pos + tokens.len()` is unreachable.
+    pub fn forward(&mut self, tokens: &[u32], pos: usize) -> &[f32] {
+        let Self {
+            weights,
+            rope,
+            cache,
+            buf,
+        } = self;
+        let c = &weights.config;
+        let n = tokens.len();
+        assert!(n > 0, "forward needs at least one token");
+        assert!(
+            pos + n <= cache.max_seq(),
+            "positions {pos}..{} exceed the {}-token context",
+            pos + n,
+            cache.max_seq()
+        );
+        buf.fit(n, c);
+        for (t, &id) in tokens.iter().enumerate() {
+            assert!((id as usize) < c.vocab, "token {id} is outside the vocab");
+            let row = &mut buf.x[t * c.embed..][..c.embed];
+            weights.token_embd.row_into(id as usize, row);
+        }
+        for (layer, w) in weights.layers.iter().enumerate() {
+            block(w, layer, pos, c, rope, cache, buf);
+        }
+        let last = &buf.x[(n - 1) * c.embed..];
+        rmsnorm(&mut buf.norm[..c.embed], last, &weights.out_norm, c.rms_eps);
+        weights
+            .lm_head()
+            .forward(&buf.norm[..c.embed], &mut buf.logits, 1);
+        &buf.logits
+    }
 }
 
 /// One layer, in place on `b.x`. Both sublayers add onto the residual stream
