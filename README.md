@@ -48,11 +48,11 @@ The rest is the tooling around that path:
   part company.
 - `src/threads.rs`. The capped rayon pool that decode runs in.
 
-## Why I built it
+## Why it works this way
 
-Three goals, in the order I cared about them.
+Three goals, in priority order.
 
-Run a real model end to end with no ML dependencies, on files I did not produce. The parser
+Run a real model end to end with no ML dependencies, on files this project did not write. The parser
 reads what llama.cpp writes, and `inferrs compare` puts the two engines side by side on the
 same file.
 
@@ -61,7 +61,7 @@ mmapped and the matmul reads them in place. `--weights f32` exists to make that 
 measurable, not because anything needs it.
 
 Measure honestly enough that the numbers survive being checked later. That is why measuring
-is a subcommand and not a script I ran once: `inferrs bench --repeat 3` prints a median and
+is a subcommand and not a script run once: `inferrs bench --repeat 3` prints a median and
 a spread, and every throughput number below carries the context length it was taken at.
 
 ## Results
@@ -159,10 +159,11 @@ That is as close as a direct comparison gets, and it is worth being exact about 
 that is. llama.cpp emits no generated token ids and no logits, so a logit diff against it
 is not available at any price. The tighter number comes one hop removed: with `--weights
 f32` on both sides, this engine's logits sit 5.8e-7 to 9.4e-6 relative L2 from
-`mini-rust-inference`, an earlier and much larger engine of mine, over 16 decode steps
-across two models and two prompts, with the argmax agreeing 16 times out of 16. That
+`mini-rust-inference`, an earlier and much larger engine by the same author, over 16 decode
+steps across two models and two prompts, with the argmax agreeing 16 times out of 16. That
 engine's own token ids were checked against llama.cpp. The chain holds, but it has a link
-in it, and the link is a program I also wrote.
+in it, and that link is not an independent implementation: it has the same author as this
+one.
 
 ## Reading the numbers
 
@@ -226,7 +227,7 @@ bytes are the work.
   which rules out SmolLM, Qwen, Phi and Llama-3. SmolLM2-135M sits in `models/` as the
   negative test for exactly that.
 - No speed comparison against llama.cpp. `inferrs compare` checks agreement, not
-  throughput, and I no longer have a rig I trust for the throughput half: `llama-bench
+  throughput, and the throughput half has no measurement here worth quoting: `llama-bench
   -ngl 0` on this laptop reports a `tg64` below this engine's own decode rate, with a
   ±9 tok/s standard deviation and `MTL,BLAS` in its backend column. Whatever that
   measures, it is not llama.cpp on ten CPU threads, so no ratio is quoted here.
@@ -254,18 +255,18 @@ target/release/inferrs bench llama-160m-chat-v1.q8_0.gguf --repeat 3 -n 64
 target/release/inferrs compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
 ```
 
-I ran exactly that in a fresh clone. It read 154.3, 142.0 and 104.1 tok/s at the three
+A fresh clone ran exactly that. It read 154.3, 142.0 and 104.1 tok/s at the three
 contexts against the 146.8, 135.6 and 101.5 in the table above, on a laptop that happened
 to be quieter. That difference is the machine, and it is why the table is a median of
 three.
 
 Two things about that download. The transcripts above write `inferrs` for
-`target/release/inferrs` and name `models/`, a gitignored symlink to my own copies, so the
+`target/release/inferrs` and name `models/`, a gitignored symlink to local copies, so the
 paths differ. And the file behind the URL is a different Q8_0
 quantization of the same base model: same tensor shapes and same block layout, so the
-throughput table holds, but the tensor bytes are not mine, so `compare` misses on a
+throughput table holds, but the tensor bytes differ, so `compare` misses on a
 different prompt. The second command also needs a llama.cpp build on your PATH;
-`brew install llama.cpp` is where mine came from.
+`brew install llama.cpp` provides one.
 
 Neither command checks whether your machine is busy. The spread column is how you find out
 that it was. The two figures above that these commands do not cover are the kernel ladder,
