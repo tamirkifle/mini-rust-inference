@@ -96,9 +96,9 @@ fn tinyllama_reads_as_a_22_layer_llama() {
 }
 
 /// The fixtures under `tests/data` come from `tools/gguf_tensor_table.py`, which
-/// reads the spec and not this crate. Names, dtypes and shapes were also diffed
-/// against `llm --tensors` in the old repo; offsets it does not print, so those
-/// rest on the data section being gapless and ending at the file size.
+/// reads the spec and not this crate. Its offsets are `data_start` plus each
+/// tensor's own relative offset, so what they do not check is the assumption
+/// both sides make: that the data section is gapless and ends at the file size.
 #[test]
 fn the_tensor_table_matches_the_recorded_dump() {
     for &(name, count, _) in EXPECTED {

@@ -184,9 +184,9 @@ fn max_seq_len_caps_the_context() {
     assert_eq!(r.context, 20, "{stats}");
 }
 
-/// `-t` and `--max-tokens` are the old CLI's spellings, and scripts written
-/// against it use both. An alias that silently falls back to a default is a
-/// wrong run that still exits zero.
+/// `-n`/`--max-tokens` and `-t`/`--temp` have to name the same value. An alias
+/// that silently falls back to the default is a wrong run that still exits
+/// zero, which is why the last line asserts a difference.
 #[test]
 fn short_flags_alias_the_long_ones() {
     let Some(model) = path(MODELS[0]) else { return };
