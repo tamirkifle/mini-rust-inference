@@ -80,3 +80,48 @@ pub fn decode_threads() -> usize {
         rayon::ThreadPool::current_num_threads,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cap_binds_only_where_it_narrows_the_pool() {
+        assert_eq!(resolve(128, None), Some(DECODE_MAX_THREADS));
+        // An M1 Pro has 10 cores, so 16 is a no-op there; so is exactly 16,
+        // because a second pool of the same width buys nothing.
+        assert_eq!(resolve(10, None), None);
+        assert_eq!(resolve(DECODE_MAX_THREADS, None), None);
+        assert_eq!(
+            resolve(DECODE_MAX_THREADS + 1, None),
+            Some(DECODE_MAX_THREADS)
+        );
+        assert_eq!(resolve(1, None), None);
+    }
+
+    #[test]
+    fn an_override_narrows_below_the_cap_but_never_above_the_machine() {
+        // The first line is the case the width gate runs on this laptop.
+        assert_eq!(resolve(10, Some(2)), Some(2));
+        assert_eq!(resolve(128, Some(32)), Some(32));
+        assert_eq!(resolve(10, Some(64)), None);
+        assert_eq!(resolve(10, Some(10)), None);
+    }
+
+    #[test]
+    fn zero_asks_for_the_global_pool_back() {
+        assert_eq!(resolve(128, Some(0)), None);
+        assert_eq!(resolve(10, Some(0)), None);
+    }
+
+    /// `install` must hand back the closure's value rather than swallow it, and
+    /// the pool it installs must be the one `current_num_threads` reports —
+    /// that equality is what lets the band split in `matmul_q8` stay unchanged.
+    #[test]
+    fn the_pool_is_what_the_kernels_see() {
+        let seen = with_decode_pool(rayon::current_num_threads);
+        assert_eq!(seen, decode_threads());
+        assert!(seen >= 1);
+        assert_eq!(with_decode_pool(|| 6 * 7), 42);
+    }
+}
