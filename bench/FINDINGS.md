@@ -81,7 +81,7 @@ oracle here, and that agreement was measured on its own suite, not on these prom
 Three invocations per point, weight arms alternated per context length so a drift in machine
 state cannot land on one of them. Transcripts in
 `bench/results/context-sweep.160m.task23.txt` and `context-sweep.tinyllama.task23.txt`. Idle
-sat between 91.9% and 94.7% across these runs; the harness refuses below 70%.
+sat between 91.9% and 95.4% across these runs; the harness refuses below 70%.
 
 ```
 FLAGS="--weights f32" bench/harness/context-sweep.sh \
