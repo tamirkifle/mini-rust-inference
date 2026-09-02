@@ -2,11 +2,11 @@
 
 Llama inference on CPU, in Rust, reading unmodified llama.cpp GGUF files. No torch, no
 ggml, no BLAS: the dependency list is `memmap2` for the file and `rayon` for the thread
-pool, and `Cargo.toml` has nothing else in it. 1,752 lines of code.
+pool, and `Cargo.toml` has nothing else in it. 2,342 lines of code.
 
 ```
 $ inferrs generate models/Llama-160M-Chat-v1.Q8_0.gguf \
-    --prompt 'The capital of France is' -n 60 --max-seq-len 512 --stats
+    --prompt 'The capital of France is' -n 60 --stats
  Paris.
 
 
@@ -14,32 +14,41 @@ Context:
 The French capital is Paris. The capital city of France is Paris. The capital city of France is Paris. The capital city of France is Paris.
 
 The capital city of France is Paris. The capital city of France is Paris. The capital city of
-load     0.00s
-prefill  6 tokens in 0.04s (166.9 tok/s)
-decode   60 tokens in 0.40s (150.2 tok/s) at context 65 on 10 threads
-peak rss 167.5 MB
+load     0.01s
+prefill  6 tokens in 0.03s (180.1 tok/s)
+decode   60 tokens in 0.39s (152.7 tok/s) at context 65 on 10 threads
+peak rss 167.3 MB
 ```
 
-One invocation, saved in `bench/results/readme-session.task24.txt`. An earlier run of the
-same command read 175.8 tok/s, which is why nothing below quotes a single run. The
-repetition is the 160M model, not the engine.
+That is the second of three invocations. The first one read 36.2 tok/s on the prefill line,
+because the weights are mmapped and nothing had faulted them in yet, and decode moved
+between 145.9 and 155.3 across the three. Nothing below quotes a single run. The repetition
+in the text is the 160M model, not the engine.
 
 ## What it is
 
+Twelve areas, and they add up to the 2,342 above.
+
 - `src/gguf/`, 485 lines. mmap, header, metadata KV, tensor table, F32/F16/Q8_0 dequant.
-- `src/ops/`, 155 lines. rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and
-  Q8_0 weights against an f32 activation without dequantizing first.
-- `src/attention/`, 125 lines. Grouped-query attention over an f32 KV cache, one
-  implementation, no fast path.
 - `src/model/`, 352 lines. Binds tensor names to weights, runs the block and the forward.
+- `src/main.rs`, 294 lines. Argument parsing and the four subcommands.
+- `src/bench.rs`, 249 lines. Host probe, context sweep, and the report `inferrs bench`
+  prints.
+- `src/compare.rs`, 197 lines. Drives llama.cpp over the same prompts and says where the
+  two engines part company.
 - `src/tokenizer.rs`, 194 lines. SentencePiece BPE built out of the GGUF metadata, so there
   is no vocab file to ship or to get out of sync.
-- `src/session.rs` and `src/sampling.rs`, 213 lines. The decode loop that carries the KV
-  cache between steps, plus greedy, temperature, top-k and top-p.
-- `src/main.rs`, `src/threads.rs` and `src/lib.rs`, 228 lines. Argument parsing and the two
-  subcommands, plus the capped rayon pool that decode runs in.
+- `src/ops/`, 170 lines. rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and
+  Q8_0 weights against an f32 activation without dequantizing first.
+- `src/session.rs`, 129 lines. The decode loop that carries the KV cache between steps.
+- `src/attention/`, 125 lines. Grouped-query attention over an f32 KV cache, one
+  implementation, no fast path.
+- `src/sampling.rs`, 87 lines. Greedy, temperature, top-k, top-p.
+- `src/threads.rs`, 50 lines. The capped rayon pool that decode runs in.
+- `src/lib.rs`, 10 lines.
 
-Those seven numbers are the whole crate, and they add up to the 1,752 above.
+446 of those lines, 19% of the crate, are `bench` and `compare`: the two subcommands that
+measure the other 1,896. That split is deliberate, and the next section is why.
 
 ## Why I built it
 
