@@ -1,5 +1,6 @@
-//! What `inferrs compare` does when `--ref` is wrong. The comparison itself
-//! needs llama.cpp and a model file, so it lives in the README, not here.
+//! What `inferrs compare` does when `--ref` is wrong. The reference is probed
+//! before the model is mapped, so neither of these needs a model file. The
+//! comparison itself needs llama.cpp, and lives in the README instead.
 
 use std::process::Command;
 
@@ -11,8 +12,6 @@ fn stderr_of(args: &[&str]) -> (bool, String) {
     (out.status.success(), String::from_utf8(out.stderr).unwrap())
 }
 
-/// The reference is probed before the model is mapped, so a wrong `--ref`
-/// reports in milliseconds rather than after a gigabyte of page faults.
 #[test]
 fn a_reference_that_is_not_there_is_one_line() {
     let (ok, err) = stderr_of(&["compare", "models/anything.gguf", "--ref", "/no/such/bin"]);
