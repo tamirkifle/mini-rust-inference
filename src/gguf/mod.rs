@@ -4,10 +4,12 @@
 mod header;
 mod metadata;
 mod mmap;
+mod tensor;
 
 pub use header::{Cursor, Header};
 pub use metadata::{Metadata, Value};
 pub use mmap::Mapping;
+pub use tensor::DType;
 
 use std::fmt;
 
