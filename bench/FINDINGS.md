@@ -115,3 +115,43 @@ steeper falloff.
 The old engine measured 44% and 24% for these two arms rather than 23.5% and 11.1%. Same
 direction, roughly half the magnitude, on a different attention implementation. I did not
 chase the difference.
+
+## The decode pool wants fewer threads than the machine has
+
+`DECODE_MAX_THREADS = 16` is a cap carried over from the old engine, where decode peaked at
+16 threads on four x86 machines spanning 20 to 128 hardware threads and lost up to half its
+throughput past that. It is not a tuned value and it cannot bind on this 10-core laptop, so
+decode here runs on all 10. That turns out to be the wrong width for both models.
+
+Widths 1, 2, 4, 6, 8 and 10 forced through `INFERRS_DECODE_THREADS`, three invocations each,
+widths and models alternated per run. n=195, context 200.
+Transcript: `bench/results/threads.task23.txt`.
+
+| threads | Llama-160M | TinyLlama-1.1B |
+|---:|---:|---:|
+| 1 | 108.4 | 15.8 |
+| 2 | 150.7 | 28.7 |
+| 4 | **179.6** | 44.2 |
+| 6 | 176.1 | 51.8 |
+| 8 | 170.5 | **53.9** |
+| 10 | 143.9 | 34.4 |
+
+tok/s, median of three. Every point reproduced within 0.6 tok/s except the 160M at t=8,
+where one run of the three read 178.8 against a 170.5 median.
+
+Two things fall out. The default width of 10 costs the 160M model 20% against its optimum of
+4 and TinyLlama 36% against its optimum of 8. And the two optima are 2x apart on the same
+machine, which is the task-22 caveat made concrete: the optimum moves with model size, not
+with core count, so no single constant serves both. The old engine hit the same wall from
+the other side, where its first TinyLlama sweep peaked at 32 while the 162M model peaked at
+16.
+
+The cliff at t=10 has an obvious suspect. This is an M1 Pro, 8 performance cores plus 2
+efficiency cores, and rayon splits a band evenly across whatever width it is given. Two
+bands land on cores several times slower than the other eight, and every layer waits for
+them. I did not confirm that with per-core timings, so treat it as the likeliest reading of
+a 37% drop between t=8 and t=10 rather than as a measured cause.
+
+Nothing in the engine acts on this. The cap stays 16 and the default stays "all cores",
+because a constant fitted to one laptop is exactly the failure the 16 exists to avoid.
+`INFERRS_DECODE_THREADS=4` is available and is worth 25% on the 160M model here.
