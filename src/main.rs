@@ -37,6 +37,37 @@ fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
         println!("  Name: {name}");
     }
     println!("  Tensors: {}", table.len());
-    let _ = (offsets, &table);
+    println!(
+        "  Parameters: {}",
+        params(table.iter().map(|t| t.elems()).sum())
+    );
+    println!("  Size: {}", size(table.iter().map(|t| t.byte_len()).sum()));
+    let arch = meta.str("general.architecture").unwrap_or("llama");
+    println!(
+        "  Layers: {}",
+        meta.u32(&format!("{arch}.block_count")).unwrap_or(0)
+    );
+
+    let _ = offsets;
     Ok(())
+}
+
+/// Both of these round the way llama.cpp does: powers of 1000, not 1024, and two
+/// decimals. A bare integer below 1000 keeps small test fixtures readable.
+fn params(n: u64) -> String {
+    match n {
+        _ if n >= 1_000_000_000 => format!("{:.2}B", n as f64 / 1e9),
+        _ if n >= 1_000_000 => format!("{:.2}M", n as f64 / 1e6),
+        _ if n >= 1_000 => format!("{:.2}K", n as f64 / 1e3),
+        _ => n.to_string(),
+    }
+}
+
+fn size(n: u64) -> String {
+    match n {
+        _ if n >= 1_000_000_000 => format!("{:.2} GB", n as f64 / 1e9),
+        _ if n >= 1_000_000 => format!("{:.2} MB", n as f64 / 1e6),
+        _ if n >= 1_000 => format!("{:.2} KB", n as f64 / 1e3),
+        _ => format!("{n} B"),
+    }
 }
