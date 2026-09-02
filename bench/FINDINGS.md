@@ -155,3 +155,53 @@ a 37% drop between t=8 and t=10 rather than as a measured cause.
 Nothing in the engine acts on this. The cap stays 16 and the default stays "all cores",
 because a constant fitted to one laptop is exactly the failure the 16 exists to avoid.
 `INFERRS_DECODE_THREADS=4` is available and is worth 25% on the 160M model here.
+
+## The kernel ladder, and the rung that goes down
+
+`benches/kernels.rs` times four ways to do the same product. Three separate release-build
+invocations, medians below, full transcript in `bench/results/kernels.task23.txt`.
+
+```
+cargo build --release --bench kernels
+"${CARGO_TARGET_DIR:-target}"/release/deps/kernels-*
+```
+
+`[1024, 1024] x [1024, 1024]`, 5 reps:
+
+| rung | ms | GFLOP/s |
+|---|---:|---:|
+| naive stride-1 | 83.5 | 25.7 |
+| cache-blocked, serial | 120.1 | 17.9 |
+| cache-blocked + rayon | 15.7 | 136.7 |
+| q8_0 direct | 54.6 | 39.3 |
+
+`[1, 4096] x [4096, 11008]`, the decode shape, 9 reps:
+
+| rung | ms | GFLOP/s | weight GB/s |
+|---|---:|---:|---:|
+| naive stride-1 | 3.60 | 25.1 | 50.1 |
+| cache-blocked, serial | 7.91 | 11.4 | 22.8 |
+| cache-blocked + rayon | 7.93 | 11.4 | 22.7 |
+| q8_0 direct | 0.66 | 136.7 | 72.6 |
+
+**The blocking is a pessimization, at both shapes.** 120 ms against 83, and 7.91 against
+3.60. `TILE = 64` was chosen to put three live panels inside a 128 KiB L1D, and it does, and
+it still loses to a plain stride-1 triple loop that the compiler vectorizes without help.
+The 8.6x between the naive rung and the rayon rung at 1024^3 is threading and nothing else,
+because rungs two and three run the identical loop nest. Do not read the ladder as tiling
+plus threading; read it as threading paying for tiling's overhead and then some.
+
+**At the decode shape the rayon rung is not threaded at all.** `matmul` chunks `c` by 64
+rows, so a 1-row call is one chunk on the calling thread. Rungs two and three agreeing to
+0.02 ms is the proof. The whole f32 decode win, such as it is, would have to come from
+somewhere else.
+
+**And it does: the q8_0 rung is 5.5x the naive f32 rung at the decode shape**, on a quarter
+of the weight bytes at 1.45x the stream rate. That is the only rung of the four that the
+engine's decode path actually executes. `ops::matmul` is not called from `src/model/` at
+all: a dequantized weight goes through `matmul_nt`, which parallelizes over output rows and
+so does have work to split at m=1. The ladder bounds the alternatives; it does not time the
+shipped f32 path, and a rung for `matmul_nt` is the obvious thing missing from it.
+
+No AVX2 or NEON-intrinsic rung. This machine is aarch64, an x86 rung would never run here,
+and the old engine carried a wrong AVX2 kernel for months for exactly that reason.
