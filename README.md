@@ -80,9 +80,9 @@ peak for that run. Idle 93.3% to 94.6%.
 | model | weights | load | prefill | peak RSS |
 |---|---|---:|---:|---:|
 | Llama-160M | q8_0 | 0.00s | 192.3 tok/s | 197 MiB |
-| Llama-160M | f32 | 0.08s | 54.0 tok/s | 840 MiB |
+| Llama-160M | f32 | 0.08s | 128.3 tok/s | 840 MiB |
 | TinyLlama-1.1B | q8_0 | 0.01s | 39.0 tok/s | 1116 MiB |
-| TinyLlama-1.1B | f32 | 0.92s | 7.9 tok/s | 5362 MiB |
+| TinyLlama-1.1B | f32 | 0.51s | 23.8 tok/s | 5377 MiB |
 
 Against llama.cpp build 8240 (`d088d5b74`) from homebrew, same GGUF files, `-ngl 0` to keep
 it off the GPU, greedy, `-t 10` against this engine's default 10. Idle 89.8% to 93.9%.
@@ -163,7 +163,7 @@ cargo bench --bench kernels
 ```
 
 Run `bench/harness/watchdog.sh` alongside anything that touches TinyLlama at
-`--weights f32`. That arm peaks at 5362 MiB on a 16 GiB machine and has been OOM-killed.
+`--weights f32`. That arm peaks at 5377 MiB on a 16 GiB machine and has been OOM-killed.
 
 The Q8_0 dequant tests compare against `tools/gguf_q8_golden.py`, which is written from the
 ggml spec and not from this crate. A round-trip through this crate's own encoder proves
