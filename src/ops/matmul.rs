@@ -155,9 +155,8 @@ mod tests {
     }
 
     /// Rayon splits output rows, never the lanes inside one, so a dot product
-    /// sums in the same order however many threads take the row. `tokdiff.sh`
-    /// gates on raw token IDs, and that gate is only meaningful while this is
-    /// true.
+    /// sums in the same order however many threads take the row. Every gate
+    /// that diffs raw token ids is only meaningful while that holds.
     #[test]
     fn the_result_does_not_move_with_thread_count() {
         let (m, k, n) = (70, 101, 37);

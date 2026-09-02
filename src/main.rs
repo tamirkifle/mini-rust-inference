@@ -159,8 +159,8 @@ fn generate(args: &[String]) -> Result<(), String> {
     let mut dump = String::new();
     let (ids, mut stats) = session.generate(prompt, steps, &mut |next, logits| {
         // One line per step: the token this distribution produced, then the
-        // distribution. `bench/harness/logitcmp.py` and the old engine agree
-        // on this format down to the exponent style.
+        // distribution, in the exponent style the old engine wrote so that
+        // dumps from the two are comparable.
         if dump_to.is_some() {
             let _ = write!(dump, "{next}");
             for v in logits {

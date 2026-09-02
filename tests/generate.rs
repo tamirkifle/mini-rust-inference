@@ -183,9 +183,9 @@ fn max_seq_len_caps_the_context() {
     assert_eq!(r.context, 20, "{stats}");
 }
 
-/// `-t` and `--max-tokens` are the old CLI's spellings; the harness scripts use
-/// both, so an alias that silently falls back to a default is a wrong run that
-/// still exits zero.
+/// `-t` and `--max-tokens` are the old CLI's spellings, and scripts written
+/// against it use both. An alias that silently falls back to a default is a
+/// wrong run that still exits zero.
 #[test]
 fn short_flags_alias_the_long_ones() {
     let Some(model) = path(MODELS[0]) else { return };

@@ -80,8 +80,8 @@ fn logits_track_the_old_engine() {
     eprintln!("checked {seen} of {} models", EXPECTED.len());
 }
 
-/// The format `bench/harness/logitcmp.py` splits on: one line per step, the
-/// step's token id, then one field per vocabulary entry.
+/// One line per step: the step's token id, then one field per vocabulary
+/// entry. Anything reading a dump splits on that.
 #[test]
 fn dump_logits_writes_one_line_per_step() {
     let (name, argmax, _) = EXPECTED[0];

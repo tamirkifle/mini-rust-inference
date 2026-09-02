@@ -88,7 +88,8 @@ fn sysctl_u64(key: &str) -> Option<u64> {
 /// `Pages free` alone reads a few hundred MB on a machine with room to spare:
 /// macOS keeps inactive and speculative pages mapped until something asks for
 /// them. Those two plus purgeable are the pool a large run actually draws on,
-/// and are what `bench/harness/watchdog.sh` gated against.
+/// and are the pool a memory watchdog has to gate on. Free swap is the wrong
+/// number: macOS pins it low while several GB stay reclaimable.
 fn vm_stat_reclaimable() -> Option<u64> {
     reclaimable(&stdout_of("vm_stat", &[])?)
 }

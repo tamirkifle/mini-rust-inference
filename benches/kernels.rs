@@ -1,8 +1,8 @@
 //! The kernel ladder: a naive baseline against the two matmuls the engine ships.
 //!
 //! One run of this prints a median and a spread over a handful of iterations.
-//! That is not a measurement. `bench/harness/` has the idle floor and the three
-//! separate invocations that make one.
+//! That is not a measurement: one needs an idle floor and three separate
+//! process invocations, which `inferrs bench --repeat` gives.
 
 use std::time::{Duration, Instant};
 
