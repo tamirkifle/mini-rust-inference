@@ -262,10 +262,18 @@ three.
 
 Two things about that download. The transcripts above write `inferrs` for
 `target/release/inferrs` and name `models/`, a gitignored symlink to local copies, so the
-paths differ. And the file behind the URL is a different Q8_0 quantization
-of the same base model: same tensor shapes and same block layout, so the throughput table
-holds, but the tensor bytes differ, so `compare` misses on a different prompt. The second command also needs a llama.cpp build on your PATH;
-`brew install llama.cpp` provides one.
+paths differ. And the second command needs a llama.cpp build on your PATH; `brew install
+llama.cpp` provides one.
+
+The file behind that URL is a different Q8_0 conversion of the same base model. Same 111
+tensors at the same shapes and the same block layout, so the throughput table holds, but it
+carries 22 metadata keys against this copy's 38, starts its data section 972000 bytes
+further in, and differs in 9.8% of its quantized bytes. Two consequences. `compare` misses
+on a different prompt. And if you rename it into `models/` to give the test suite something
+to load, the fixtures that pin an offset or a key count skip rather than run: `tests/models.rs`
+and `tests/golden_q8.rs` check the file's byte length before they assert anything, and print
+the length they wanted. The rest of the suite, tokenizer tables and the logit bound included,
+runs against that file and passes.
 
 Neither command checks whether your machine is busy. The spread column is how you find out
 that it was. The two figures above that these commands do not cover are the kernel ladder,
@@ -284,8 +292,8 @@ cargo build --release
 cargo test --all-targets
 ```
 
-Rust 1.85, no build script, no features. 111 tests, of which the ones needing a GGUF skip
-themselves when `models/` is absent, which is what CI does on ubuntu-latest and macos-14.
+Rust 1.85, no build script, no features. 112 tests, of which the ones needing a GGUF skip
+themselves when `models/` is absent or holds a different conversion, which is what CI does on ubuntu-latest and macos-14.
 The model files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
 TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
 
