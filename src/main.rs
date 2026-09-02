@@ -1,8 +1,11 @@
 use std::fmt::Write as _;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use inferrs::gguf::{self, Cursor, Error, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::{Model, Weights};
+use inferrs::sampling::Sampler;
+use inferrs::session::Session;
 use inferrs::tokenizer::Tokenizer;
 
 /// Same default the old engine used; `Model::new` clamps it to the file's own
@@ -11,7 +14,8 @@ const MAX_SEQ: usize = 2048;
 
 const USAGE: &str = "\
 usage: inferrs <model.gguf> --tensors [--offsets]
-       inferrs generate <model.gguf> --prompt <text> [-n <tokens>]
+       inferrs generate <model.gguf> --prompt <text> [-n <tokens>] [--stats]
+                        [--temp <t>] [--top-k <k>] [--top-p <p>] [--seed <n>]
                         [--weights q8|f32] [--dump-logits <path>]";
 
 fn main() -> ExitCode {
@@ -90,69 +94,74 @@ fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
     Ok(())
 }
 
-/// Greedy decode, and with `--dump-logits` the whole distribution behind every
-/// step. That file is the correctness gate: token agreement alone cannot tell a
-/// 0.01% logit difference from a wrong kernel.
+/// Decode, and with `--dump-logits` the whole distribution behind every step.
+/// That file is the correctness gate: token agreement alone cannot tell a 0.01%
+/// logit difference from a wrong kernel.
 fn generate(args: &[String]) -> gguf::Result<()> {
     let path = args.first().filter(|a| !a.starts_with('-'));
     let (Some(path), Some(prompt)) = (path, flag(args, "--prompt")) else {
         return Err(Error::BadConfig("generate wants a model path and --prompt"));
     };
-    let steps: usize = flag(args, "-n")
-        .map(str::parse)
-        .transpose()
-        .map_err(|_| Error::BadConfig("-n wants a token count"))?
-        .unwrap_or(16);
+    let steps = number(args, "-n", 16, "-n wants a token count")?;
 
+    let loading = Instant::now();
     let (map, _, meta, table) = open(path)?;
     let tok = Tokenizer::from_metadata(&meta)?;
     let mut weights = Weights::bind(&meta, &table, &map)?;
     if flag(args, "--weights") == Some("f32") {
         weights.dequantize();
     }
-    let mut model = Model::new(weights, MAX_SEQ);
-    let dump_to = flag(args, "--dump-logits");
+    let model = Model::new(weights, MAX_SEQ);
+    let mut session = Session::new(model, tok, sampler(args)?);
+    let load = loading.elapsed();
 
-    let prompt_ids = tok.encode(prompt, true);
-    let mut logits = model.forward(&prompt_ids, 0).to_vec();
-    let (mut out, mut dump) = (Vec::new(), String::new());
-    for step in 0..steps {
-        // Prefill filled 0..len, so the token sampled at step s lands there.
-        let pos = prompt_ids.len() + step;
-        let next = argmax(&logits);
-        out.push(next);
+    let dump_to = flag(args, "--dump-logits");
+    let mut dump = String::new();
+    let (ids, mut stats) = session.generate(prompt, steps, &mut |next, logits| {
         // One line per step: the token this distribution produced, then the
         // distribution. `bench/harness/logitcmp.py` and the old engine agree
         // on this format down to the exponent style.
         if dump_to.is_some() {
             let _ = write!(dump, "{next}");
-            for v in &logits {
+            for v in logits {
                 let _ = write!(dump, " {v:.7e}");
             }
             dump.push('\n');
         }
-        if next == tok.eos || pos >= model.max_seq() {
-            break;
-        }
-        logits = model.forward(&[next], pos).to_vec();
-    }
+    });
+    stats.load = load;
 
     if let Some(path) = dump_to {
         std::fs::write(path, dump)?;
     }
-    println!("{}", tok.decode(&out));
+    println!("{}", session.tokenizer().decode(&ids));
+    // Stats go to stderr so a piped run still gets only the tokens.
+    if args.iter().any(|a| a == "--stats") {
+        eprintln!("{stats}");
+    }
     Ok(())
 }
 
-/// First index wins a tie, which is what llama.cpp's greedy sampler does.
-fn argmax(logits: &[f32]) -> u32 {
-    let mut best = 0;
-    for (i, &v) in logits.iter().enumerate() {
-        if v > logits[best] {
-            best = i;
-        }
+fn sampler(args: &[String]) -> gguf::Result<Sampler> {
+    const WHY: &str = "--temp, --top-k, --top-p and --seed all want numbers";
+    Ok(Sampler::new(
+        number(args, "--temp", 0.0, WHY)?,
+        number(args, "--top-k", 0, WHY)?,
+        number(args, "--top-p", 1.0, WHY)?,
+        number(args, "--seed", 0, WHY)?,
+    ))
+}
+
+fn number<T: std::str::FromStr>(
+    args: &[String],
+    name: &str,
+    default: T,
+    why: &'static str,
+) -> gguf::Result<T> {
+    match flag(args, name) {
+        None => Ok(default),
+        Some(v) => v.parse().map_err(|_| Error::BadConfig(why)),
     }
-    best as u32
 }
 
 fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
