@@ -1,4 +1,4 @@
-use crate::attention::Heads;
+use crate::attention::{attend, Heads};
 
 /// Append-only K and V rows for every layer, preallocated for the whole run.
 pub struct KvCache {
@@ -45,6 +45,22 @@ impl KvCache {
         self.k[base + pos * kv_dim..end].copy_from_slice(k);
         self.v[base + pos * kv_dim..end].copy_from_slice(v);
         (&self.k[base..end], &self.v[base..end])
+    }
+
+    /// One layer's attention: cache this step's rows, attend over all of them.
+    /// `q` and `out` are `[n, n_heads * head_dim]` for the same `n` rows.
+    pub fn attend(
+        &mut self,
+        layer: usize,
+        pos: usize,
+        out: &mut [f32],
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+    ) {
+        let heads = self.heads;
+        let (k_ctx, v_ctx) = self.append(layer, pos, k, v);
+        attend(out, q, k_ctx, v_ctx, heads, pos);
     }
 
     pub fn max_seq(&self) -> usize {
