@@ -26,9 +26,11 @@ pub fn dequantize(info: &TensorInfo, map: &[u8]) -> Result<Vec<f32>> {
 
 /// `src` must hold exactly `out.len()` elements of `dtype`. A short `src` leaves
 /// the tail of `out` untouched rather than panicking, so the assertion below is
-/// what catches a bad slice.
+/// what catches a bad slice. It stays a real `assert_eq!`: it runs once per
+/// tensor at load and once per row in `row_into`, never per element, and a
+/// release build with it compiled out would silently return zeros.
 pub fn dequantize_into(dtype: DType, src: &[u8], out: &mut [f32]) {
-    debug_assert_eq!(src.len() as u64, dtype.byte_len(out.len() as u64));
+    assert_eq!(src.len() as u64, dtype.byte_len(out.len() as u64));
     match dtype {
         DType::F32 => {
             for (v, b) in out.iter_mut().zip(src.chunks_exact(4)) {
