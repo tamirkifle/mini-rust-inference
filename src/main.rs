@@ -37,7 +37,7 @@ fn main() -> ExitCode {
     let result = match head {
         Some("bench") => bench(&args[1..]),
         Some("compare") => compare(&args[1..]),
-        Some("generate") => generate(&args[1..]).map_err(|e| e.to_string()),
+        Some("generate") => generate(&args[1..]),
         Some(path) if !path.starts_with('-') && args.iter().any(|a| a == "--tensors") => {
             tensors(path, args.iter().any(|a| a == "--offsets")).map_err(|e| e.to_string())
         }
@@ -132,28 +132,27 @@ fn tensors(path: &str, offsets: bool) -> gguf::Result<()> {
 /// Decode, and with `--dump-logits` the whole distribution behind every step.
 /// That file is the correctness gate: token agreement alone cannot tell a 0.01%
 /// logit difference from a wrong kernel.
-fn generate(args: &[String]) -> gguf::Result<()> {
+fn generate(args: &[String]) -> Result<(), String> {
     let path = args.first().filter(|a| !a.starts_with('-'));
     let (Some(path), Some(prompt)) = (path, flag(args, &["--prompt", "-p"])) else {
-        return Err(Error::BadConfig("generate wants a model path and --prompt"));
+        return Err("generate wants a model path and --prompt".into());
     };
-    let steps = number(args, &["-n", "--max-tokens"], 16, "-n wants a token count")?;
+    let flat = |e: Error| e.to_string();
+    let steps =
+        number(args, &["-n", "--max-tokens"], 16, "-n wants a token count").map_err(flat)?;
     let max_seq = number(
         args,
         &["--max-seq-len"],
         MAX_SEQ,
         "--max-seq-len wants a length",
-    )?;
+    )
+    .map_err(flat)?;
+    let sampler = sampler(args).map_err(flat)?;
 
+    let named = |e: Error| format!("{path}: {e}");
     let loading = Instant::now();
-    let (map, _, meta, table) = open(path)?;
-    let tok = Tokenizer::from_metadata(&meta)?;
-    let mut weights = Weights::bind(&meta, &table, &map)?;
-    if flag(args, &["--weights"]) == Some("f32") {
-        weights.dequantize();
-    }
-    let model = Model::new(weights, max_seq);
-    let mut session = Session::new(model, tok, sampler(args)?);
+    let map = Mapping::open(path).map_err(named)?;
+    let mut session = session(&map, args, max_seq, sampler).map_err(named)?;
     let load = loading.elapsed();
 
     let dump_to = flag(args, &["--dump-logits"]);
@@ -172,8 +171,8 @@ fn generate(args: &[String]) -> gguf::Result<()> {
     });
     stats.load = load;
 
-    if let Some(path) = dump_to {
-        std::fs::write(path, dump)?;
+    if let Some(to) = dump_to {
+        std::fs::write(to, dump).map_err(|e| format!("{to}: {e}"))?;
     }
     if args.iter().any(|a| a == "--token-ids") {
         // One line, space separated, and nothing else on stdout: the gate
