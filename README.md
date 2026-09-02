@@ -53,3 +53,41 @@ Measure honestly enough that the numbers survive being checked later: a median o
 invocations, the machine's idle fraction alongside, and the context length quoted next to
 every throughput figure. Full reasoning in `bench/FINDINGS.md`, including the parts that
 came out worse than expected.
+
+## Results
+
+One machine for all of it: MacBookPro18,3, M1 Pro, 8 performance cores plus 2 efficiency,
+16 GiB, macOS, aarch64. Every figure is a median of three separate process invocations.
+
+Decode throughput against context length, tok/s. Idle 91.9% to 95.4% during these runs, and
+min and max were within 1.5% of the median at every point.
+
+| model | weights | ctx 37 | ctx 200 | ctx 400 | ctx 800 | falloff |
+|---|---|---:|---:|---:|---:|---:|
+| Llama-160M | q8_0 | 155.0 | 143.7 | 132.6 | 118.6 | -23.5% |
+| Llama-160M | f32 | 48.8 | 46.2 | 45.1 | 43.4 | -11.1% |
+| TinyLlama-1.1B | q8_0 | 35.7 | 34.4 | 33.5 | 31.9 | -10.6% |
+
+What not dequantizing is worth. Prefill is a 388-token prompt at `-n 1`, and RSS is the
+peak for that run. Idle 93.3% to 94.6%.
+
+| model | weights | load | prefill | peak RSS |
+|---|---|---:|---:|---:|
+| Llama-160M | q8_0 | 0.00s | 192.3 tok/s | 197 MiB |
+| Llama-160M | f32 | 0.08s | 54.0 tok/s | 840 MiB |
+| TinyLlama-1.1B | q8_0 | 0.01s | 39.0 tok/s | 1116 MiB |
+| TinyLlama-1.1B | f32 | 0.92s | 7.9 tok/s | 5362 MiB |
+
+Against llama.cpp build 8240 (`d088d5b74`) from homebrew, same GGUF files, `-ngl 0` to keep
+it off the GPU, greedy, `-t 10` against this engine's default 10. Idle 89.8% to 93.9%.
+
+| model | context | inferrs | llama.cpp | ratio |
+|---|---:|---:|---:|---:|
+| Llama-160M | 37 | 155.0 | 365.4 | 2.36x |
+| Llama-160M | 800 | 118.6 | 209.9 | 1.77x |
+| TinyLlama-1.1B | 37 | 35.7 | 59.6 | 1.67x |
+| TinyLlama-1.1B | 800 | 31.9 | 44.6 | 1.40x |
+
+llama.cpp is 1.4x to 2.4x ahead and the gap closes as the model and the context grow. Its
+own spread across three invocations is wider than this engine's: 266 to 395 tok/s at the
+160M short-context point, against 154 to 156 here.
