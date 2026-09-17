@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-description = "Llama inference on CPU, reading llama.cpp GGUF files"
+description = "Llama inference on CPU, reading unmodified GGUF files"
 repository = "https://github.com/tamirkifle/inferrs"
 
 [dependencies]
