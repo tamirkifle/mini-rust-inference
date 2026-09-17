@@ -25,6 +25,9 @@ pub fn attend(out: &mut [f32], q: &[f32], k: &[f32], v: &[f32], h: Heads, start_
     out.par_chunks_mut(hd).enumerate().for_each_init(
         || vec![0.0f32; n_kv],
         |scratch, (i, dst)| {
+            // `i` is that pair flattened head-fastest, so the head is the
+            // remainder and the query row the quotient. Swapping the two reads
+            // the wrong head's cache and still produces fluent text.
             let head = i % h.n_heads;
             let kv_base = (head / group) * hd;
             // Causal masking is this slice bound and nothing else. No -inf
