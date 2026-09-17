@@ -299,9 +299,17 @@ cargo test --all-targets
 ```
 
 Rust 1.85, no build script, no features. 112 tests, of which the ones needing a GGUF skip
-themselves when `models/` is absent or holds a different conversion, which is what CI does on ubuntu-latest and macos-14.
-The model files are not in the repo: `models/` is a gitignored symlink to Llama-160M-Chat-v1,
-TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
+themselves when `models/` is absent or holds a different conversion. That is what
+[CI](.github/workflows/ci.yml) does on ubuntu-latest and macos-14, so a green badge means the
+crate builds and the 74 unit tests pass, not that the model-backed half ran.
+
+```
+INFERRS_REQUIRE_MODELS=1 cargo test --all-targets
+```
+
+turns every one of those skips into a failure, which is the only way a broken symlink stops
+looking like a pass. The model files are not in the repo: `models/` is a gitignored symlink to
+Llama-160M-Chat-v1, TinyLlama-1.1B-Chat-v1.0 and SmolLM2-135M, all Q8_0 from Hugging Face.
 
 ## License
 
