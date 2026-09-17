@@ -8,6 +8,18 @@ const RECORDED: &[(&str, u64)] = &[
     ("tinyllama-1.1b-chat-v1.0.Q8_0.gguf", 1_170_781_568),
 ];
 
+/// Skipping is the default because CI has no `models/`. `INFERRS_REQUIRE_MODELS=1`
+/// turns every skip into a failure, so that a broken symlink or a swapped
+/// conversion stops being indistinguishable from a pass.
+fn skip(why: String) -> Option<String> {
+    assert!(
+        std::env::var_os("INFERRS_REQUIRE_MODELS").is_none(),
+        "{why}"
+    );
+    eprintln!("{why}; skipping");
+    None
+}
+
 pub fn recorded(name: &str) -> Option<String> {
     let want = RECORDED
         .iter()
@@ -16,15 +28,13 @@ pub fn recorded(name: &str) -> Option<String> {
         .1;
     let path = format!("models/{name}");
     let Ok(meta) = std::fs::metadata(&path) else {
-        eprintln!("no {path}; skipping");
-        return None;
+        return skip(format!("no {path}"));
     };
     if meta.len() != want {
-        eprintln!(
-            "{path} is {} bytes, not the {want} the fixtures were recorded from; skipping",
+        return skip(format!(
+            "{path} is {} bytes, not the {want} the fixtures were recorded from",
             meta.len()
-        );
-        return None;
+        ));
     }
     Some(path)
 }
