@@ -68,7 +68,8 @@ impl fmt::Display for Stats {
 /// `struct rusage` opens with two 16-byte timevals, so `ru_maxrss` is the fifth
 /// machine word on both platforms; reading words skips declaring the tail,
 /// which differs. The units differ too: macOS bytes, Linux kilobytes, which
-/// has been misread here before.
+/// has been misread here before. Linux also carries the value across
+/// `execve`, so a fresh process floors at whatever it replaced.
 pub fn peak_rss() -> u64 {
     extern "C" {
         fn getrusage(who: i32, usage: *mut u8) -> i32;
@@ -178,17 +179,18 @@ mod tests {
     #[test]
     fn peak_rss_counts_bytes_that_were_actually_touched() {
         const CHUNK: usize = 192 << 20;
-        let before = peak_rss();
         let mut pages = vec![0u8; CHUNK];
         for i in (0..CHUNK).step_by(4096) {
             pages[i] = 1;
         }
+        // Absolute, not a delta against a reading from before the allocation:
+        // Linux carries `ru_maxrss` across `execve`, so that earlier reading is
+        // cargo's peak and not ours. The rest of the suite stays under 15 MB,
+        // well clear of both edges.
         let after = peak_rss();
-        assert!(before > 1 << 20, "peak rss before allocating: {before}");
-        let grew = after.saturating_sub(before);
         assert!(
-            (CHUNK as u64..2 * CHUNK as u64).contains(&grew),
-            "touched {CHUNK} bytes, peak rss moved {grew}"
+            (CHUNK as u64..2 * CHUNK as u64).contains(&after),
+            "touched {CHUNK} bytes, peak rss reads {after}"
         );
         assert_eq!(pages[CHUNK - 4096], 1);
     }
