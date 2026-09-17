@@ -1,5 +1,7 @@
 # inferrs
 
+[![CI](https://github.com/tamirkifle/inferrs/actions/workflows/ci.yml/badge.svg)](https://github.com/tamirkifle/inferrs/actions/workflows/ci.yml)
+
 Llama inference on CPU, in Rust, reading unmodified llama.cpp GGUF files. No torch, no
 ggml, no BLAS: the dependency list is `memmap2` for the file and `rayon` for the thread
 pool, and `Cargo.toml` has nothing else in it.
