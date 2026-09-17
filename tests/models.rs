@@ -82,11 +82,10 @@ fn every_key_matches_the_llama_cpp_dump() {
 
 #[test]
 fn tinyllama_reads_as_a_22_layer_llama() {
-    let path = "models/tinyllama-1.1b-chat-v1.0.Q8_0.gguf";
-    if !std::path::Path::new(path).exists() {
+    let Some(path) = fixture::recorded("tinyllama-1.1b-chat-v1.0.Q8_0.gguf") else {
         return;
-    }
-    let meta = metadata(path);
+    };
+    let meta = metadata(&path);
     assert_eq!(meta.str("general.architecture"), Some("llama"));
     assert_eq!(meta.u32("llama.block_count"), Some(22));
     assert_eq!(meta.u32("llama.attention.head_count_kv"), Some(4));
@@ -135,11 +134,10 @@ fn the_tensor_table_matches_the_recorded_dump() {
 /// alignment or a wrong block size shows up here as a gap or an overlap.
 #[test]
 fn the_data_section_is_gapless() {
-    let path = "models/Llama-160M-Chat-v1.Q8_0.gguf";
-    if !std::path::Path::new(path).exists() {
+    let Some(path) = fixture::recorded("Llama-160M-Chat-v1.Q8_0.gguf") else {
         return;
-    }
-    let map = Mapping::open(path).unwrap();
+    };
+    let map = Mapping::open(&path).unwrap();
     let mut cur = Cursor::new(&map);
     let header = Header::parse(&mut cur).unwrap();
     let meta = Metadata::parse(&mut cur, header.metadata_count).unwrap();
