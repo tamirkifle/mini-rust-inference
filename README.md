@@ -31,24 +31,24 @@ in the text is the 160M model, not the engine.
 
 In the order a prompt moves through them:
 
-- `src/gguf/`. mmap, header, metadata KV, tensor table, F32/F16/Q8_0 dequant.
-- `src/tokenizer.rs`. SentencePiece BPE built out of the GGUF metadata, so there is no vocab
+- [`src/gguf/`](src/gguf/). mmap, header, metadata KV, tensor table, F32/F16/Q8_0 dequant.
+- [`src/tokenizer.rs`](src/tokenizer.rs). SentencePiece BPE built out of the GGUF metadata, so there is no vocab
   file to ship or to get out of sync.
-- `src/model/`. Binds tensor names to weights, runs the block and the forward.
-- `src/ops/`. rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and Q8_0 weights
+- [`src/model/`](src/model/). Binds tensor names to weights, runs the block and the forward.
+- [`src/ops/`](src/ops/). rmsnorm, softmax, silu/swiglu, rope, and two matmuls: f32 NT, and Q8_0 weights
   against an f32 activation without dequantizing first.
-- `src/attention/`. Grouped-query attention over an f32 KV cache, one implementation, no
+- [`src/attention/`](src/attention/). Grouped-query attention over an f32 KV cache, one implementation, no
   fast path.
-- `src/session.rs`. The decode loop that carries the KV cache between steps.
-- `src/sampling.rs`. Greedy, temperature, top-k, top-p.
+- [`src/session.rs`](src/session.rs). The decode loop that carries the KV cache between steps.
+- [`src/sampling.rs`](src/sampling.rs). Greedy, temperature, top-k, top-p.
 
 The rest is the tooling around that path:
 
-- `src/main.rs`. Argument parsing and the four subcommands.
-- `src/bench.rs`. Host probe, context sweep, and the report `inferrs bench` prints.
-- `src/compare.rs`. Drives llama.cpp over the same prompts and says where the two engines
+- [`src/main.rs`](src/main.rs). Argument parsing and the four subcommands.
+- [`src/bench.rs`](src/bench.rs). Host probe, context sweep, and the report `inferrs bench` prints.
+- [`src/compare.rs`](src/compare.rs). Drives llama.cpp over the same prompts and says where the two engines
   part company.
-- `src/threads.rs`. The capped rayon pool that decode runs in.
+- [`src/threads.rs`](src/threads.rs). The capped rayon pool that decode runs in.
 
 ## Why it works this way
 
@@ -209,7 +209,7 @@ threads, rather than a tuned constant.
 
 ## Notes on the kernels
 
-**The f32 kernel was waiting on an adder.** `cargo bench --bench kernels` runs a serial
+**The f32 kernel was waiting on an adder.** [`cargo bench --bench kernels`](benches/kernels.rs) runs a serial
 one-accumulator dot product against the two matmuls the engine ships. Medians of three
 release invocations at the decode shape, `[1, 4096]` against an `[11008, 4096]` weight:
 41.56 ms, 1.77 ms, 0.68 ms. At 1024³ the same order holds, at 882.81, 74.23 and 44.03 ms.
@@ -239,7 +239,7 @@ bytes are the work.
 - `inferrs bench` reads total and free RAM from `sysctl` and `vm_stat` on macOS and from
   `/proc/meminfo` on Linux, and prints `unknown` on anything else. Core count, timings and
   peak RSS work everywhere.
-- No throughput floor is enforced in the test suite. `forty_tokens_on_every_model` asserts
+- No throughput floor is enforced in the test suite. [`forty_tokens_on_every_model`](tests/generate.rs) asserts
   only that the clock advanced, so a decode regression has to be caught by running
   `inferrs bench` and noticing.
 - Nothing stops you running TinyLlama at `--weights f32`, which peaked at 5079.6 MB here
@@ -272,8 +272,8 @@ tensors at the same shapes and the same block layout, so the throughput table ho
 carries 22 metadata keys against this copy's 38, starts its data section 972000 bytes
 further in, and differs in 9.8% of its quantized bytes. Two consequences. `compare` misses
 on a different prompt. And if you rename it into `models/` to give the test suite something
-to load, the fixtures that pin an offset or a key count skip rather than run: `tests/models.rs`
-and `tests/golden_q8.rs` check the file's byte length before they assert anything, and print
+to load, the fixtures that pin an offset or a key count skip rather than run: [`tests/models.rs`](tests/models.rs)
+and [`tests/golden_q8.rs`](tests/golden_q8.rs) check the file's byte length before they assert anything, and print
 the length they wanted. The rest of the suite, tokenizer tables and the logit bound included,
 runs against that file and passes.
 
@@ -282,13 +282,13 @@ that it was. The two figures above that these commands do not cover are the kern
 which is `cargo bench --bench kernels`, and the thread-width sweep, which is
 `INFERRS_DECODE_THREADS=6 inferrs bench <model> --contexts 768 -n 64 --repeat 3`.
 
-The Q8_0 dequant tests compare against `tools/gguf_q8_golden.py`, which is written from the
+The Q8_0 dequant tests compare against [`tools/gguf_q8_golden.py`](tools/gguf_q8_golden.py), which is written from the
 ggml spec and not from this crate. A round-trip through this crate's own encoder proves
 self-consistency and would pass for any bijection between bytes and elements, which is how
 the older engine shipped a Q4_0 reader that permuted every block and never failed a test.
 
-Its output is checked in under `tests/golden/`, so `cargo test` needs no Python. Regenerating
-that, or the tensor tables under `tests/data/`, runs the two scripts in `tools/`, and both
+Its output is checked in under [`tests/golden/`](tests/golden/), so `cargo test` needs no Python. Regenerating
+that, or the tensor tables under [`tests/data/`](tests/data/), runs the two scripts in [`tools/`](tools/), and both
 of those want numpy. The crate has no Python dependency of its own.
 
 ## Building
