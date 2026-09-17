@@ -8,6 +8,8 @@
 //! measured 0.315 on Llama-160M and 0.205 on TinyLlama, and that engine's own
 //! Q8_0 path sat the same 1.0e-2 relative L2 from its f32, so this is noise.
 
+mod fixture;
+
 use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::Model;
 use inferrs::tokenizer::Tokenizer;
@@ -47,10 +49,9 @@ const EXPECTED: &[Case] = &[
 fn logits_track_the_old_engine() {
     let mut seen = 0;
     for &(name, argmax, want) in EXPECTED {
-        let path = format!("models/{name}");
-        if !std::path::Path::new(&path).exists() {
+        let Some(path) = fixture::present(name) else {
             continue;
-        }
+        };
         let map = Mapping::open(&path).unwrap();
         let mut cur = Cursor::new(&map);
         let header = Header::parse(&mut cur).unwrap();
@@ -85,10 +86,9 @@ fn logits_track_the_old_engine() {
 #[test]
 fn dump_logits_writes_one_line_per_step() {
     let (name, argmax, _) = EXPECTED[0];
-    let model = format!("models/{name}");
-    if !std::path::Path::new(&model).exists() {
+    let Some(model) = fixture::present(name) else {
         return;
-    }
+    };
     let out = std::env::temp_dir().join("inferrs-dump-logits.txt");
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_inferrs"))
         .args(["generate", &model, "--prompt", PROMPT, "-n", "2"])

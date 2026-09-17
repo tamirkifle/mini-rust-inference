@@ -1,6 +1,8 @@
 //! The generate loop end to end, through the binary. Skipped when `models/` is
 //! absent.
 
+mod fixture;
+
 use std::process::Command;
 
 use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable};
@@ -16,8 +18,7 @@ const MODELS: [&str; 2] = [
 const PROMPT: &str = "The capital of France is";
 
 fn path(name: &str) -> Option<String> {
-    let p = format!("models/{name}");
-    std::path::Path::new(&p).exists().then_some(p)
+    fixture::present(name)
 }
 
 fn run(args: &[&str]) -> (String, String) {

@@ -1,6 +1,8 @@
 //! The forward pass over the three files in `models/`, skipped when they are
 //! absent. Whether the logits are *right* is task 18's question, not these.
 
+mod fixture;
+
 use inferrs::gguf::{Cursor, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::Model;
 
@@ -14,10 +16,7 @@ const FILES: &[&str] = &[
 const PROMPT: [u32; 6] = [1, 15043, 29892, 590, 1024, 338];
 
 fn open(name: &str) -> Option<Mapping> {
-    let path = format!("models/{name}");
-    std::path::Path::new(&path)
-        .exists()
-        .then(|| Mapping::open(&path).unwrap())
+    fixture::present(name).map(|path| Mapping::open(&path).unwrap())
 }
 
 fn model(map: &[u8], max_seq: usize) -> Model<'_> {

@@ -1,8 +1,10 @@
 //! What each subcommand does when the reader hangs up. Needs `models/`.
 
+mod fixture;
+
 use std::process::{Command, Stdio};
 
-const MODEL: &str = "models/Llama-160M-Chat-v1.Q8_0.gguf";
+const MODEL: &str = "Llama-160M-Chat-v1.Q8_0.gguf";
 
 /// A pipe whose read end is already gone. Real `head` may take the whole
 /// listing into its 16 KiB buffer before the writer notices; this fails on the
@@ -27,14 +29,14 @@ fn into_closed_pipe(args: &[&str]) -> (Option<i32>, String) {
 
 #[test]
 fn a_reader_that_hangs_up_is_not_a_failure() {
-    if !std::path::Path::new(MODEL).exists() {
-        eprintln!("no {MODEL}; skipping");
+    let Some(model) = fixture::present(MODEL) else {
         return;
-    }
+    };
+    let model = model.as_str();
     let runs: &[&[&str]] = &[
-        &[MODEL, "--tensors"],
-        &["generate", MODEL, "--prompt", "Hello", "-n", "1"],
-        &["bench", MODEL, "--contexts", "8", "-n", "1"],
+        &[model, "--tensors"],
+        &["generate", model, "--prompt", "Hello", "-n", "1"],
+        &["bench", model, "--contexts", "8", "-n", "1"],
     ];
     for args in runs {
         let (code, err) = into_closed_pipe(args);

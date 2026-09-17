@@ -1,12 +1,13 @@
 //! `inferrs bench` through the binary. Skipped when `models/` is absent.
 
+mod fixture;
+
 use std::process::Command;
 
 const MODEL: &str = "Llama-160M-Chat-v1.Q8_0.gguf";
 
 fn model() -> Option<String> {
-    let p = format!("models/{MODEL}");
-    std::path::Path::new(&p).exists().then_some(p)
+    fixture::present(MODEL)
 }
 
 fn run(args: &[&str]) -> String {

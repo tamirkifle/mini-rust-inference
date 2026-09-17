@@ -6,6 +6,8 @@
 //! disagree on "café", "crab" and runs of spaces, so neither table is
 //! redundant.
 
+mod fixture;
+
 use inferrs::gguf::{Cursor, Error, Header, Mapping, Metadata};
 use inferrs::tokenizer::Tokenizer;
 
@@ -51,8 +53,8 @@ const TINYLLAMA: &[&[u32]] = &[
 ];
 
 fn metadata(name: &str) -> Option<Metadata> {
-    let path = format!("models/{name}");
-    let map = Mapping::open(&path).ok()?;
+    let path = fixture::present(name)?;
+    let map = Mapping::open(&path).unwrap();
     let mut cur = Cursor::new(&map);
     let header = Header::parse(&mut cur).unwrap();
     Some(Metadata::parse(&mut cur, header.metadata_count).unwrap())

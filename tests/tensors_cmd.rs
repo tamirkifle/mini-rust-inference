@@ -2,6 +2,8 @@
 //! three files in `models/`. Skipped when they are absent; models/ is a
 //! gitignored symlink.
 
+mod fixture;
+
 use std::process::Command;
 
 const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
@@ -29,10 +31,7 @@ const EXPECTED: &[(&str, &str, &str, &str, &str)] = &[
 ];
 
 fn run(name: &str) -> Option<String> {
-    let path = format!("models/{name}");
-    if !std::path::Path::new(&path).exists() {
-        return None;
-    }
+    let path = fixture::present(name)?;
     let out = Command::new(env!("CARGO_BIN_EXE_inferrs"))
         .args([&path, "--tensors"])
         .output()

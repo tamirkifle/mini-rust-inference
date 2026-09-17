@@ -1,6 +1,8 @@
 //! Binding the three files in `models/`. Skipped when they are absent, since
 //! `models/` is a gitignored symlink.
 
+mod fixture;
+
 use inferrs::gguf::{dequantize, Cursor, Error, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::Weights;
 
@@ -178,10 +180,7 @@ fn a_one_hot_activation_picks_out_a_weight_column() {
 }
 
 fn open(file: &str) -> Option<Mapping> {
-    let path = format!("models/{file}");
-    std::path::Path::new(&path)
-        .exists()
-        .then(|| Mapping::open(&path).unwrap())
+    fixture::present(file).map(|path| Mapping::open(&path).unwrap())
 }
 
 fn container(map: &[u8]) -> (Metadata, TensorTable) {
