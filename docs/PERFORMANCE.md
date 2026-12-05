@@ -49,22 +49,40 @@ byte is reused across many rows is untested here, since nothing in this engine b
 
 ## The f32 kernel was waiting on an adder, not on arithmetic
 
-[`cargo bench --bench kernels`](../benches/kernels.rs) runs a serial one-accumulator dot
-product against the two matmuls the engine ships. Medians of three release invocations:
+[`cargo bench --bench kernels`](../benches/kernels.rs) times a one-accumulator dot product
+and `matmul_nt`'s eight-accumulator one, each on a 1-thread and a 10-thread rayon pool, then
+the Q8_0 kernel on 10. The decode shape is `[1, 4096]` against an `[11008, 4096]` weight.
+Median of three release invocations, each the median of nine repetitions, at 82.5% to 85.5%
+idle:
 
-| kernel | decode shape | 1024³ |
-|---|---:|---:|
-| serial, one accumulator | 41.56 ms | 882.81 ms |
-| `matmul_nt`, eight accumulators | 1.77 ms | 74.23 ms |
-| Q8_0 read in place | 0.68 ms | 44.03 ms |
-
-The decode shape is `[1, 4096]` against an `[11008, 4096]` weight.
+| kernel | threads | accumulators | decode shape | range |
+|---|---:|---:|---:|---:|
+| naive | 1 | 1 | 41.45 ms | 41.40–41.70 |
+| `matmul_nt` | 1 | 8 | 5.38 ms | 5.37–5.38 |
+| naive | 10 | 1 | 5.22 ms | 5.18–5.30 |
+| `matmul_nt` | 10 | 8 | 1.58 ms | 1.57–1.64 |
+| Q8_0 read in place | 10 | | 0.66 ms | 0.66–0.69 |
 
 f32 addition is not associative, so a `sum()` over a dot product compiles to one dependency
-chain of `fadd`s at about 2.6 cycles each, and LLVM is not allowed to split it. It vectorized
-the multiplies anyway and then unpacked them: `fmul.4s` followed by sixteen dependent scalar
-`fadd`s. `matmul_nt` keeps eight accumulators so the compiler can split the reduction, which
-is the 23.5x. The Q8_0 rung takes the last 2.6x by reading fewer bytes.
+chain of `fadd`s, and LLVM is not allowed to split it. It vectorized the multiplies anyway
+and then unpacked them: `fmul.4s` followed by sixteen dependent scalar `fadd`s. `matmul_nt`
+keeps eight accumulators so the compiler can split the reduction.
+
+From the first row to the fourth is 26.2x, and the accumulators are 7.7x of it, measured on
+one thread. Threads give the rest, and how much they give depends on the kernel: 7.9x on
+the one-accumulator loop, 3.4x on `matmul_nt`. The serial loop reads its weight at 4.4 GB/s
+and is waiting on its adder, so each added core brings its own adder and the loop scales
+nearly with the 8 performance cores. `matmul_nt` on one thread already reads 33.5 GB/s,
+and ten threads reach 114 GB/s, where the shared memory system has less left to give. One
+thread with eight accumulators is about as fast as ten threads with one.
+
+An earlier version of this page credited the accumulators with the whole ratio, then 23.5x,
+from a ladder whose second rung changed the thread count and the accumulator count at once.
+The Q8_0 rung takes the last 2.4x by reading fewer bytes.
+
+The ten-thread rungs are the noisy ones: a single invocation's nine repetitions spread up to
+1.62x. At 1024³, ten threads add only 2.1x to `matmul_nt`. It forks once per row of `a`,
+1024 times per call, and that cost has not been measured.
 
 None of this is hand-written SIMD. The crate contains no `std::arch`, and aarch64 codegen
 turns the eight accumulators into three vector accumulators, 2 + 4 + 2 wide, on its own.
