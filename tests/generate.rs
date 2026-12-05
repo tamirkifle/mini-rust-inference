@@ -31,13 +31,14 @@ fn run(args: &[&str]) -> (String, String) {
     (String::from_utf8(out.stdout).unwrap(), err)
 }
 
-/// The four `--stats` lines, in the order `Stats` prints them.
+/// The `--stats` lines, in the order `Stats` prints them.
 struct Report {
     prompt: usize,
     prefill_rate: f64,
-    decoded: usize,
+    passes: usize,
     decode_rate: f64,
     context: usize,
+    sampled: usize,
     rss_mb: f64,
 }
 
@@ -53,10 +54,11 @@ fn report(stats: &str) -> Report {
     Report {
         prompt: field(1, 1).parse().unwrap(),
         prefill_rate: field(1, 5).parse().unwrap(),
-        decoded: field(2, 1).parse().unwrap(),
+        passes: field(2, 1).parse().unwrap(),
         decode_rate: field(2, 5).parse().unwrap(),
         context: field(2, 9).parse().unwrap(),
-        rss_mb: field(3, 2).parse().unwrap(),
+        sampled: field(3, 1).parse().unwrap(),
+        rss_mb: field(4, 2).parse().unwrap(),
     }
 }
 
@@ -74,10 +76,9 @@ fn forty_tokens_on_every_model() {
         ]);
         let r = report(&stats);
         assert!(!text.trim().is_empty(), "{name}: no output");
-        assert_eq!(r.decoded, 40, "{name}: {stats}");
-        // The token sampled last is never fed back, so the cache holds one
-        // fewer position than the run emitted tokens for.
-        assert_eq!(r.context, r.prompt + r.decoded - 1, "{name}: {stats}");
+        // The first token is prefill's; each pass after it writes one row.
+        assert_eq!((r.sampled, r.passes), (40, 39), "{name}: {stats}");
+        assert_eq!(r.context, r.prompt + r.passes, "{name}: {stats}");
         // A floor here would be a throughput claim, and a debug build sharing
         // ten cores with its siblings reads 0.9 tok/s. A dead clock is what is
         // worth catching: `Stats` reports 0.0 for a zero duration.
@@ -87,6 +88,21 @@ fn forty_tokens_on_every_model() {
         );
         assert!((50.0..4000.0).contains(&r.rss_mb), "{name}: {stats}");
         eprintln!("{name}: {} tok/s at context {}", r.decode_rate, r.context);
+    }
+}
+
+/// The decode rate once counted the token sampled off the prompt's logits,
+/// which no decode pass produced: `-n 1` read 8267 tok/s on zero passes, and
+/// the bench's `-n 16` ran 6.7% high.
+#[test]
+fn decode_counts_only_the_passes_it_timed() {
+    let Some(model) = path(MODELS[0]) else { return };
+    for (n, passes) in [(1, 0), (2, 1)] {
+        let n = n.to_string();
+        let (_, stats) = run(&["generate", &model, "--prompt", PROMPT, "-n", &n, "--stats"]);
+        let r = report(&stats);
+        assert_eq!((r.sampled, r.passes), (passes + 1, passes), "{stats}");
+        assert_eq!(r.decode_rate == 0.0, passes == 0, "{stats}");
     }
 }
 
@@ -181,7 +197,7 @@ fn max_seq_len_caps_the_context() {
         "--stats",
     ]);
     let r = report(&stats);
-    assert_eq!(r.prompt + r.decoded - 1, 20, "{stats}");
+    assert_eq!(r.prompt + r.passes, 20, "{stats}");
     assert_eq!(r.context, 20, "{stats}");
 }
 

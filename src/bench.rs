@@ -174,7 +174,7 @@ pub fn measure(session: &mut Session<'_>, plan: &Plan) -> Vec<Point> {
             point.prompt_tokens = stats.prompt_tokens;
             point.context = stats.context;
             point.prefill.push(rate(stats.prompt_tokens, stats.prefill));
-            point.decode.push(rate(stats.decoded, stats.decode));
+            point.decode.push(rate(stats.decode_passes, stats.decode));
         }
         points.push(point);
     }
@@ -268,7 +268,7 @@ impl fmt::Display for Report {
         };
         writeln!(
             f,
-            "throughput  {} decode steps per row, {passes}",
+            "throughput  {} tokens per row, the first one from prefill, {passes}",
             self.steps
         )?;
         writeln!(f, "{}", self.header())?;

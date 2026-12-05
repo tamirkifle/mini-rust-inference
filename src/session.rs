@@ -14,9 +14,14 @@ pub struct Stats {
     /// Filled in by the caller: nothing here can see the load happen.
     pub load: Duration,
     pub prompt_tokens: usize,
+    /// Prompt forward plus sampling the first token: time to first token.
     pub prefill: Duration,
-    pub decoded: usize,
+    /// Forward passes inside `decode`, one per token after the first.
+    pub decode_passes: usize,
     pub decode: Duration,
+    /// Every token the sampler picked, EOS included: `decode_passes + 1`
+    /// unless the run was `-n 0`.
+    pub sampled: usize,
     /// Tokens in the KV cache when the run stopped.
     pub context: usize,
     pub stopped_at_eos: bool,
@@ -52,13 +57,27 @@ impl fmt::Display for Stats {
         )?;
         writeln!(
             f,
-            "decode   {} tokens in {:.2}s ({:.1} tok/s) at context {} on {} threads",
-            self.decoded,
+            "decode   {} passes in {:.2}s ({:.1} tok/s) at context {} on {} threads",
+            self.decode_passes,
             self.decode.as_secs_f64(),
-            rate(self.decoded, self.decode),
+            rate(self.decode_passes, self.decode),
             self.context,
             self.threads,
         )?;
+        // Depends on prompt length as much as on decode speed, so it sits
+        // beside the two rates and never replaces them. `-n 0` has no first
+        // token to put a time on.
+        if self.sampled > 0 {
+            let total = self.prefill + self.decode;
+            writeln!(
+                f,
+                "total    {} tokens in {:.2}s ({:.1} tok/s), first token at {:.2}s",
+                self.sampled,
+                total.as_secs_f64(),
+                rate(self.sampled, total),
+                self.prefill.as_secs_f64(),
+            )?;
+        }
         write!(f, "peak rss {:.1} MB", self.peak_rss as f64 / 1e6)
     }
 }
@@ -132,37 +151,41 @@ impl<'a> Session<'a> {
             ..Stats::default()
         };
 
+        // The first token comes out of the prompt's logits, so it is prefill's:
+        // `-n 16` is one prefill and 15 decode passes, as llama.cpp counts it.
+        // `-n 0` still prefills, which is how to time prefill alone.
         let start = Instant::now();
         let mut logits = self.model.forward(&ids, 0).to_vec();
+        let first = (steps > 0).then(|| self.sampler.pick(&logits));
         stats.prefill = start.elapsed();
         self.pos = ids.len();
 
-        let start = Instant::now();
         let mut out: Vec<u32> = Vec::with_capacity(steps);
-        for step in 0..steps {
-            if step > 0 {
-                // Prefill left the cache holding 0..prompt_len, so the token
-                // sampled last step is the input at `pos` and at no other.
-                let prev = &out[step - 1..step];
+        let start = Instant::now();
+        if let Some(mut next) = first {
+            stats.sampled = 1;
+            loop {
+                on_step(next, &logits);
+                if next == self.tok.eos {
+                    stats.stopped_at_eos = true;
+                    break;
+                }
+                out.push(next);
+                // The next `forward` writes at `pos`, so it needs a row free.
+                if out.len() == steps || self.pos >= self.model.max_seq() {
+                    break;
+                }
+                // The cache holds 0..pos, so the token just pushed goes in at `pos`.
                 let model = &mut self.model;
                 let pos = self.pos;
-                logits = threads::with_decode_pool(|| model.forward(prev, pos).to_vec());
+                logits = threads::with_decode_pool(|| model.forward(&[next], pos).to_vec());
                 self.pos += 1;
-            }
-            let next = self.sampler.pick(&logits);
-            on_step(next, &logits);
-            if next == self.tok.eos {
-                stats.stopped_at_eos = true;
-                break;
-            }
-            out.push(next);
-            // The next `forward` writes at `pos`, so it needs a row free.
-            if self.pos >= self.model.max_seq() {
-                break;
+                stats.decode_passes += 1;
+                next = self.sampler.pick(&logits);
+                stats.sampled += 1;
             }
         }
         stats.decode = start.elapsed();
-        stats.decoded = out.len();
         stats.context = self.pos;
         stats.peak_rss = peak_rss();
         stats.threads = threads::decode_threads();
