@@ -1,4 +1,5 @@
-//! The kernel ladder: a naive baseline against the two matmuls the engine ships.
+//! The kernel ladder: a naive baseline against the two matmuls the engine ships,
+//! each f32 kernel on one thread and on every core.
 //!
 //! One run of this prints a median and a spread over a handful of iterations.
 //! That is not a measurement: one needs an idle floor and three separate
@@ -8,19 +9,34 @@ use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
 use inferrs::ops::{matmul_nt, matmul_q8};
+use rayon::prelude::*;
+use rayon::ThreadPool;
 
-/// Rung 1. Every rung reads the weight in GGUF's `[n, k]` order, so the
-/// baseline is a plain dot product per output: stride 1 on both operands, one
-/// thread, one accumulator. That last part is what `matmul_nt` stopped doing,
-/// so the gap between rung 1 and rung 2 is now the thread count and the lane
-/// split together. Two cache-blocked rungs used to sit here and both lost to
-/// the plain loop they were blocking, so neither survived into the engine.
+/// The baseline: one accumulator, so each dot product is a single chain of
+/// dependent `fadd`s. Output rows are spread over the pool exactly as
+/// `matmul_nt` spreads them, so at the same width the two rungs differ only in
+/// the dot product, and on one pool the two kernels differ only in the width.
+/// Two cache-blocked rungs used to sit here and both lost to the plain loop
+/// they were blocking, so neither survived into the engine.
 fn naive(a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
     for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        for (o, wrow) in crow.iter_mut().zip(w.chunks_exact(k)) {
-            *o = arow.iter().zip(wrow).map(|(x, y)| x * y).sum();
-        }
+        crow.par_iter_mut()
+            .zip(w.par_chunks_exact(k))
+            .for_each(|(o, wrow)| *o = arow.iter().zip(wrow).map(|(x, y)| x * y).sum());
     }
+}
+
+/// Built here rather than taken from the global pool, so every rung names its
+/// width. Decode runs the same way, inside `ThreadPool::install`.
+fn pool(threads: usize) -> ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+}
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 /// The warmup pass is there so the rayon rungs do not charge thread-pool
@@ -38,8 +54,15 @@ fn time(reps: usize, mut run: impl FnMut()) -> Vec<Duration> {
     out
 }
 
-fn report(name: &str, reps: usize, flops: f64, bytes: Option<f64>, run: impl FnMut()) {
-    let d = time(reps, run);
+fn report(
+    name: &str,
+    pool: &ThreadPool,
+    reps: usize,
+    flops: f64,
+    bytes: Option<f64>,
+    mut run: impl FnMut() + Send,
+) {
+    let d = time(reps, || pool.install(&mut run));
     let med = d[d.len() / 2].as_secs_f64();
     let spread = d[d.len() - 1].as_secs_f64() / d[0].as_secs_f64();
     let bw = match bytes {
@@ -47,7 +70,8 @@ fn report(name: &str, reps: usize, flops: f64, bytes: Option<f64>, run: impl FnM
         None => " ".repeat(12),
     };
     println!(
-        "  {name:<16} {:9.2} ms {:7.1} GFLOP/s {bw}   spread {spread:.2}x",
+        "  {name:<10} {:>2} thr {:9.2} ms {:7.1} GFLOP/s {bw}   spread {spread:.2}x",
+        pool.current_num_threads(),
         med * 1e3,
         flops / med / 1e9,
     );
@@ -92,16 +116,21 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
         once.then_some(w.len() as f64),
     );
 
+    // One accumulator and eight, each on one thread and on all of them. A rung
+    // that changed both at once could not say which one bought the speedup,
+    // and the thread speedup itself depends on which kernel it is applied to.
     println!("\n[{m}, {k}] x [{n}, {k}]ᵀ   {reps} reps");
-    report("naive serial", reps, flops, dense, || {
-        naive(&a, &wf, &mut c, k, n)
-    });
-    report("matmul_nt", reps, flops, dense, || {
-        matmul_nt(&a, &wf, &mut c, m, k, n)
-    });
+    for p in [&pool(1), &pool(cores())] {
+        report("naive", p, reps, flops, dense, || {
+            naive(&a, &wf, &mut c, k, n)
+        });
+        report("matmul_nt", p, reps, flops, dense, || {
+            matmul_nt(&a, &wf, &mut c, m, k, n)
+        });
+    }
     // Same FLOPs, a quarter of the weight bytes, and the only rung that decodes
     // its weight as it goes.
-    report("matmul_q8", reps, flops, quant, || {
+    report("matmul_q8", &pool(cores()), reps, flops, quant, || {
         matmul_q8(&a, &w, &mut c, m, k, n)
     });
 }
@@ -114,6 +143,20 @@ fn smoke() {
     naive(&a, &wf, &mut want, k, n);
     let mut got = vec![0.0f32; m * n];
     matmul_nt(&a, &wf, &mut got, m, k, n);
+
+    // Rayon splits output rows and never the sum inside one, so the width
+    // must not move a single bit, for either kernel.
+    let mut one = vec![0.0f32; m * n];
+    pool(1).install(|| matmul_nt(&a, &wf, &mut one, m, k, n));
+    assert!(one
+        .iter()
+        .zip(&got)
+        .all(|(x, y)| x.to_bits() == y.to_bits()));
+    pool(1).install(|| naive(&a, &wf, &mut one, k, n));
+    assert!(one
+        .iter()
+        .zip(&want)
+        .all(|(x, y)| x.to_bits() == y.to_bits()));
     // Not bit-identical: rung 1 keeps one accumulator and matmul_nt keeps eight,
     // so they sum the same products in a different order. The bound is the one
     // src/ops/matmul.rs derives, k * f32::EPSILON of the magnitude sum, and here
