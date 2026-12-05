@@ -19,8 +19,8 @@ pub struct Stats {
     /// Forward passes inside `decode`, one per token after the first.
     pub decode_passes: usize,
     pub decode: Duration,
-    /// Every token the sampler picked, EOS included: `decode_passes + 1`
-    /// unless the run was `-n 0`.
+    /// Every token the sampler picked, EOS included. The first comes from
+    /// prefill, so this is `decode_passes + 1` unless the run was `-n 0`.
     pub sampled: usize,
     /// Tokens in the KV cache when the run stopped.
     pub context: usize,
