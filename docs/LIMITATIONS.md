@@ -81,7 +81,7 @@ is not llama.cpp on ten CPU threads, so no ratio is quoted.
 
 ## What the test suite does not cover
 
-CI runs on ubuntu-latest and macos-14, where `models/` does not exist. Of the 112 tests, the
+CI runs on ubuntu-latest and macos-latest, where `models/` does not exist. Of the 112 tests, the
 74 unit tests run there and roughly 25 of the 38 integration tests skip. A green badge means
 the crate builds and the unit tests pass, not that the model-backed half ran.
 
