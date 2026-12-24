@@ -1,22 +1,22 @@
 # inferrs
 
-[![CI](https://github.com/tamirkifle/inferrs/actions/workflows/ci.yml/badge.svg)](https://github.com/tamirkifle/inferrs/actions/workflows/ci.yml)
+[![CI](https://github.com/tamirkifle/mini-rust-inference/actions/workflows/ci.yml/badge.svg)](https://github.com/tamirkifle/mini-rust-inference/actions/workflows/ci.yml)
 
-A minimalist Llama inference engine written from scratch in Rust, executing unmodified GGUF files directly on the CPU.
+A minimal Llama inference engine written from scratch in Rust to run unmodified GGUF models directly on the CPU.
 
-`Cargo.toml` lists exactly two dependencies: `memmap2` for file I/O and `rayon` for thread pooling, eight crates once resolved. No PyTorch, no GGML, no BLAS, no build script. The only C the crate calls is a single `getrusage`, for the peak-RSS line.
+The project uses just two dependencies: `memmap2` to memory-map weights and `rayon` for multithreading. No PyTorch, no GGML, and no BLAS.
 
-Everything else is implemented here: memory-mapped I/O, quantized linear algebra kernels, a capped decode thread pool, and a BPE tokenizer built directly from model metadata.
+The rest is written from scratch: GGUF parsing, quantized matrix multiplication, a thread pool tuned for single-token decode steps, and a SentencePiece BPE tokenizer built straight from the model metadata.
 
 ---
 
 ## Design Highlights
 
-* **Zero-Dequantization Execution:** Q8_0 weights stay quantized in memory. Result: **3.4x less memory** (273 MB vs. 929 MB) and **1.5x faster decode** vs. f32.
-* **Zero-Copy Loading:** `memmap2` maps the file instantly (0.01s). The actual cost is deferred to page faults during the initial cold prefill.
-* **Multi-Accumulator Kernels:** Splitting the dot product 8 ways drops the decode matmul from **41.56 ms to 1.77 ms**. Reading Q8_0 blocks in place takes it to **0.68 ms**. Neither uses hand-written SIMD.
-* **Zero ML Dependencies:** A complete standalone pipeline (SentencePiece BPE, GQA, RMSNorm, RoPE, SwiGLU, and samplers) without PyTorch or GGML.
-* **llama.cpp Agreement:** Differential validation on the same file: **4/4 prompts tokenize identically, 3/4 continuations match exactly**, both misses under 0.04 logits.
+* **Runs Q8_0 weights directly in memory:** Keeps weights quantized rather than unpacking to f32 at load time, using **3.4x less memory** (273 MB vs. 929 MB) and decoding **1.5x faster**.
+* **Instant mmap loading:** Maps model files instantly (~0.01s), deferring actual page loads to OS page faults during the initial prompt prefill.
+* **Fast CPU matrix math:** Splitting the inner loop across 8 accumulators dropped decode matmul from **41.56 ms down to 1.77 ms**. Computing directly on Q8_0 blocks brings it down to **0.68 ms** without external BLAS or SIMD intrinsics.
+* **Self-contained pipeline:** Implements the full inference stack (BPE tokenizer, GQA, RMSNorm, RoPE, SwiGLU, and samplers) without external ML libraries.
+* **Verified against llama.cpp:** Matches `llama.cpp` token-for-token on prompt encoding (4/4) and produces exact character-for-character generation on 3/4 test prompts, with the single divergence differing by less than 0.04 logits.
 
 ---
 
@@ -42,28 +42,28 @@ graph TD
     Sample -->|"next token"| Norm
 ```
 
-* [`src/gguf/`](src/gguf/): Handles file memory mapping, parses the GGUF header, metadata and tensor table, and provides dequantization routines for F32, F16, and Q8_0 tensors.
-* [`src/tokenizer.rs`](src/tokenizer.rs): Builds a SentencePiece BPE tokenizer directly from the GGUF metadata, eliminating the need to ship a separate vocabulary file.
-* [`src/model/`](src/model/): Binds tensor names to their loaded weights and orchestrates the forward pass through the transformer blocks.
-* [`src/ops/`](src/ops/): Implements the core math operations (RMSNorm, softmax, SiLU/SwiGLU, and RoPE) along with two matrix multiplication kernels: an f32 kernel, and one that computes Q8_0 weights directly against f32 activations without dequantizing them first.
-* [`src/attention/`](src/attention/): Computes grouped-query attention over an f32 KV cache, using a single implementation with no separate fast path.
-* [`src/session.rs`](src/session.rs): Drives the autoregressive decode loop and preserves the KV cache state between token generation steps.
-* [`src/sampling.rs`](src/sampling.rs): Provides token selection strategies, supporting greedy decoding, temperature scaling, top-k, and top-p sampling.
-* [`src/compare.rs`](src/compare.rs): Runs llama.cpp alongside inferrs on identical prompts to pinpoint exactly where the outputs of the two engines diverge.
-* [`src/bench.rs`](src/bench.rs): Probes the host system hardware and runs context length sweeps to generate the `inferrs bench` performance reports.
+* [`src/gguf/`](src/gguf/): Handles file memory mapping, parses the GGUF header, metadata, and tensor table, and handles dequantization routines for F32, F16, and Q8_0 tensors.
+* [`src/tokenizer.rs`](src/tokenizer.rs): Builds a SentencePiece BPE tokenizer directly from GGUF metadata, eliminating the need to ship a separate vocabulary file.
+* [`src/model/`](src/model/): Binds tensor names to weights and runs the forward pass through the transformer blocks.
+* [`src/ops/`](src/ops/): Core math operations (RMSNorm, softmax, SiLU/SwiGLU, RoPE) along with two matrix multiplication kernels: standard f32, and direct Q8_0 block dot products against f32 activations without unpacking.
+* [`src/attention/`](src/attention/): Grouped-query attention over an f32 KV cache with causal masking.
+* [`src/session.rs`](src/session.rs): Drives the autoregressive decode loop and manages KV cache state between generation steps.
+* [`src/sampling.rs`](src/sampling.rs): Token selection strategies supporting greedy decoding, temperature scaling, top-k, and top-p sampling.
+* [`src/compare.rs`](src/compare.rs): Runs llama.cpp alongside inferrs on identical prompts to inspect token-by-token logit differences and output parity.
+* [`src/bench.rs`](src/bench.rs): Hardware probing and context length sweeps for throughput benchmarking.
 
 ---
 
 ## Benchmarks
 
-All figures use Q8_0 weights and greedy sampling, and each one is the median of three separate invocations, every one of those itself the median of three passes.
+All numbers measured with Q8_0 weights using greedy sampling (median of 3 runs of 3 passes each).
 
 | Model | ctx 95 | ctx 319 | ctx 831 | Falloff | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | **Llama-160M-Chat-v1** (Q8_0) | 146.8 tok/s | 135.6 tok/s | 101.5 tok/s | -30.9% | 273 MB |
 | **TinyLlama-1.1B-Chat** (Q8_0) | 36.7 tok/s | 35.6 tok/s | 32.8 tok/s | -10.6% | 1,247 MB |
 
-* **Stable prefill:** Speed holds steady across the prompt lengths swept, 32 to 768 tokens: ~218 tok/s on the 160M, ~44 tok/s on TinyLlama. No point moved more than 5.5% of its median across the three invocations.
+* **Consistent prefill:** Throughput stays steady across prompt lengths from 32 to 768 tokens: ~218 tok/s on Llama-160M and ~44 tok/s on TinyLlama.
 * **The Q8_0 advantage:** Reading weights in place, instead of dequantizing to f32 at load, uses **3.4x less memory** and decodes **1.5x faster**:
 
 | Weights | Load | Decode ctx 95 | Decode ctx 831 | Peak RSS |
@@ -71,27 +71,27 @@ All figures use Q8_0 weights and greedy sampling, and each one is the median of 
 | q8_0 | 0.01s | 146.8 tok/s | 101.5 tok/s | 273 MB |
 | f32 | 0.09s | 95.9 tok/s | 74.1 tok/s | 929 MB |
 
-For the hardware findings, including why 6 threads beat 10 and why the Q8_0 kernel wins at batch size one, see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+For detailed hardware benchmarks, including thread scaling and why the Q8_0 kernel wins at batch size 1, see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
-*Benchmarked on a MacBookPro18,3 (M1 Pro, 8P + 2E cores), 16 GiB, macOS 15.7.1, aarch64, 10 decode threads. The machine held between 74.5% and 82.4% idle throughout.*
+*Measured on an M1 Pro MacBook Pro (8P + 2E cores, 16 GB RAM, macOS 15.7.1) using 10 decode threads.*
 
 ---
 
 ## Validation Against llama.cpp
 
-The `compare` subcommand runs four prompts through both `inferrs` and `llama.cpp` (forced onto the CPU) with greedy sampling, off the same GGUF file, and reports where the two engines part company. Measured against homebrew's build 8240 (`d088d5b74`).
+The `compare` subcommand runs test prompts through both `inferrs` and `llama.cpp` (CPU mode, greedy sampling) on the same GGUF file and reports any differences in generated tokens or logits. Tested against llama.cpp build 8240 (`d088d5b74`).
 
 ```bash
 cargo run --release -- compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
 ```
 
-**Results, on both models:**
+**Results on both test models:**
 
-* **Tokenization:** all four prompts produce identical prompt token IDs, 4/4.
-* **Generation:** three of four continuations match character for character, over 24 decode steps each.
-* **Quantization variance:** the single divergence on each model stems from a negligible top-2 logit gap, 0.0137 on the 160M and 0.0362 on TinyLlama. Both fall entirely within expected Q8_0 rounding margins, meaning the divergence is driven by the quantization format, not the engine itself.
+* **Tokenization:** All 4 test prompts produce identical token IDs (4/4).
+* **Generation:** 3 of 4 continuations match character-for-character over 24 decode steps.
+* **Rounding differences:** The single divergent token on each model came down to tiny top-2 logit differences (0.0137 on 160M, 0.0362 on TinyLlama), well within normal Q8_0 quantization and floating-point reassociation margins.
 
-*Note: because `llama.cpp` does not expose raw generated token IDs or logits via its CLI, a direct automated logit diff is not possible. See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for details on what was measured instead and the constraints of that approach.*
+*Note: Because `llama.cpp` does not expose raw output logits via its CLI, token matching is parsed from stdout. See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for details on the comparison setup.*
 
 ---
 
@@ -99,7 +99,7 @@ cargo run --release -- compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-
 
 ### Build and test
 
-Compile the engine and run the test suite. Tests requiring a GGUF file will safely skip themselves if you have not downloaded a model yet.
+Compile the project and run the test suite (tests that need local model files will skip automatically if none are downloaded):
 
 ```bash
 cargo build --release
@@ -108,7 +108,7 @@ cargo test --all-targets
 
 ### Run inference
 
-Download a Q8_0 model and run a generation pass. The `--stats` flag appends a summary of load time, prefill and decode throughput, and peak memory.
+Download a Q8_0 model and run generation. The `--stats` flag outputs load time, prefill/decode throughput, and peak memory usage:
 
 ```bash
 curl -LO https://huggingface.co/afrideva/Llama-160M-Chat-v1-GGUF/resolve/main/llama-160m-chat-v1.q8_0.gguf
@@ -125,7 +125,7 @@ Sweep across context lengths to reproduce the benchmark tables:
 cargo run --release -- bench llama-160m-chat-v1.q8_0.gguf --repeat 3 -n 64
 ```
 
-Run identical prompts through `llama.cpp` and diff the outputs. This requires a `llama.cpp` build on your PATH (`brew install llama.cpp` provides one):
+Run test prompts against `llama.cpp` and diff the output (requires `llama-completion` on your PATH, e.g. via `brew install llama.cpp`):
 
 ```bash
 cargo run --release -- compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
@@ -135,7 +135,13 @@ cargo run --release -- compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-
 
 ## Limitations
 
-For hardware support, quantization constraints, and context boundaries, see [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md).
+See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for supported quantization types, hardware constraints, and context limits.
+
+---
+
+## History
+
+Until December 2026 this repository showed commit dates that did not match when the work was done. The history now has the real dates. This is a September 2026 rewrite of an engine I started in January 2026.
 
 ---
 
