@@ -1,7 +1,7 @@
 use crate::attention::{attend, Heads};
 use crate::ops::Exec;
 
-/// Append-only K and V rows for every layer, preallocated for the whole run.
+/// Append-only K and V for every layer, preallocated for the whole run.
 pub struct KvCache {
     k: Vec<f32>,
     v: Vec<f32>,
@@ -37,20 +37,26 @@ impl KvCache {
             pos + n - 1,
             self.max_seq
         );
-        // A layer's plane is `max_seq * kv_dim` whether or not it is full, so
-        // its rows stay contiguous and the prefix needs no copy to be read.
-        let base = layer * self.max_seq * kv_dim;
-        let end = base + (pos + n) * kv_dim;
-        self.k[base + pos * kv_dim..end].copy_from_slice(k);
-        self.v[base + pos * kv_dim..end].copy_from_slice(v);
+        let hd = self.heads.head_dim;
+        for head in 0..self.heads.n_kv_heads {
+            // One head's rows sit next to each other, `max_seq` of them, so
+            // attention reads forward through memory. By row, each step would
+            // skip the other heads, 3 KB on Llama-160M, and that is too far
+            // apart for the hardware to fetch ahead.
+            let base = layer * self.max_seq * kv_dim + head * self.max_seq * hd;
+            for t in 0..n {
+                let (from, to) = (t * kv_dim + head * hd, base + (pos + t) * hd);
+                self.k[to..][..hd].copy_from_slice(&k[from..][..hd]);
+                self.v[to..][..hd].copy_from_slice(&v[from..][..hd]);
+            }
+        }
     }
 
-    /// The first `len` K and V rows of `layer`, `[len, n_kv_heads * head_dim]`.
-    fn rows(&self, layer: usize, len: usize) -> (&[f32], &[f32]) {
-        let kv_dim = self.heads.kv_dim();
-        let base = layer * self.max_seq * kv_dim;
-        let end = base + len * kv_dim;
-        (&self.k[base..end], &self.v[base..end])
+    /// K and V of one layer, `[n_kv_heads, max_seq, head_dim]`. Rows that are
+    /// not written yet are in there too, and `attend` stops before them.
+    fn planes(&self, layer: usize) -> (&[f32], &[f32]) {
+        let len = self.max_seq * self.heads.kv_dim();
+        (&self.k[layer * len..][..len], &self.v[layer * len..][..len])
     }
 
     /// One layer's attention: cache this step's rows, attend over all of them.
@@ -68,8 +74,8 @@ impl KvCache {
     ) {
         let heads = self.heads;
         self.append(layer, pos, k, v);
-        let (k_ctx, v_ctx) = self.rows(layer, pos + k.len() / heads.kv_dim());
-        attend(ex, out, q, k_ctx, v_ctx, heads, pos);
+        let (k, v) = self.planes(layer);
+        attend(ex, out, q, k, v, heads, pos);
     }
 
     pub fn max_seq(&self) -> usize {
@@ -80,6 +86,7 @@ impl KvCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attention::by_head;
     use crate::testutil::noise;
 
     fn heads(n_heads: usize, n_kv_heads: usize) -> Heads {
@@ -130,8 +137,8 @@ mod tests {
                     &mut ex,
                     &mut scratch,
                     &q[..(t + 1) * dim],
-                    &k[..(t + 1) * kv],
-                    &v[..(t + 1) * kv],
+                    &by_head(&k[..(t + 1) * kv], h),
+                    &by_head(&v[..(t + 1) * kv], h),
                     h,
                     0,
                 );
@@ -157,7 +164,8 @@ mod tests {
 
         let mut one_shot = vec![0.0f32; total * dim];
         let mut ex = Exec::new(3, total);
-        attend(&mut ex, &mut one_shot, &q, &k, &v, h, 0);
+        let (kh, vh) = (by_head(&k, h), by_head(&v, h));
+        attend(&mut ex, &mut one_shot, &q, &kh, &vh, h, 0);
 
         let mut cache = KvCache::new(1, total, h);
         let mut got = vec![f32::NAN; total * dim];
@@ -190,12 +198,12 @@ mod tests {
         }
         let tail = vec![9.0; kv];
         cache.append(0, 2, &tail, &tail);
-        let (k, v) = cache.rows(0, 3);
-        assert!(
-            k[..2 * kv].iter().all(|&x| x == 1.0),
-            "layer 0 row clobbered"
-        );
-        assert_eq!(&k[2 * kv..], tail.as_slice());
+        let (k, v) = cache.planes(0);
+        for head in k.chunks_exact(4 * h.head_dim) {
+            let (old, new) = head[..3 * h.head_dim].split_at(2 * h.head_dim);
+            assert!(old.iter().all(|&x| x == 1.0), "layer 0 row clobbered");
+            assert!(new.iter().all(|&x| x == 9.0));
+        }
         assert_eq!(k, v);
     }
 
@@ -207,10 +215,10 @@ mod tests {
         let kv = h.kv_dim();
         let mut cache = KvCache::new(2, 32, h);
         let row = vec![0.5; kv];
-        let first = cache.rows(1, 1).0.as_ptr();
+        let first = cache.planes(1).0.as_ptr();
         for t in 0..32 {
             cache.append(1, t, &row, &row);
-            assert_eq!(cache.rows(1, t + 1).0.as_ptr(), first);
+            assert_eq!(cache.planes(1).0.as_ptr(), first);
         }
     }
 

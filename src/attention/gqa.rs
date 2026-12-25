@@ -3,7 +3,7 @@ use crate::ops::{softmax, Exec};
 
 /// Attention for the query rows at absolute positions `start_pos ..`, over the
 /// whole K/V context. `q` and `out` are `[n_q, n_heads * head_dim]`; `k` and
-/// `v` are `[n_kv, n_kv_heads * head_dim]`, the cache's own layout.
+/// `v` are `[n_kv_heads, n_kv, head_dim]`, the cache's own layout.
 pub fn attend(
     ex: &mut Exec,
     out: &mut [f32],
@@ -13,11 +13,11 @@ pub fn attend(
     h: Heads,
     start_pos: usize,
 ) {
-    let (hd, kv_dim) = (h.head_dim, h.kv_dim());
+    let hd = h.head_dim;
     assert_eq!(out.len(), q.len(), "out and q are the same shape");
     assert_eq!(k.len(), v.len(), "k and v hold the same positions");
     let n_q = q.len() / h.dim();
-    let n_kv = k.len() / kv_dim;
+    let n_kv = k.len() / h.kv_dim();
     assert!(
         start_pos + n_q <= n_kv,
         "query at {} has no key of its own in a context of {n_kv}",
@@ -35,18 +35,19 @@ pub fn attend(
         // remainder and the query row the quotient. Swapping the two reads
         // the wrong head's cache and still produces fluent text.
         let head = i % h.n_heads;
-        let kv_base = (head / group) * hd;
+        let kv = (head / group) * n_kv * hd;
+        let (k, v) = (&k[kv..][..n_kv * hd], &v[kv..][..n_kv * hd]);
         // Causal masking is this slice bound and nothing else. No -inf
         // reaches softmax, and the masked tail costs no arithmetic.
         let scores = &mut scratch[..=start_pos + i / h.n_heads];
         let qh = &q[i * hd..][..hd];
-        for (t, s) in scores.iter_mut().enumerate() {
-            *s = dot(qh, &k[t * kv_dim + kv_base..][..hd]) * scale;
+        for (s, k) in scores.iter_mut().zip(k.chunks_exact(hd)) {
+            *s = dot(qh, k) * scale;
         }
         softmax(scores);
         dst.fill(0.0);
-        for (t, &w) in scores.iter().enumerate() {
-            axpy(dst, &v[t * kv_dim + kv_base..][..hd], w);
+        for (&w, v) in scores.iter().zip(v.chunks_exact(hd)) {
+            axpy(dst, v, w);
         }
     });
 }
@@ -66,6 +67,7 @@ fn axpy(acc: &mut [f32], x: &[f32], s: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attention::by_head;
     use crate::testutil::noise;
 
     /// Full attention as the formula reads: every score materialised, future
@@ -111,7 +113,8 @@ mod tests {
         let k = noise(n_kv * h.kv_dim(), 29);
         let v = noise(n_kv * h.kv_dim(), 47);
         let mut got = vec![f32::NAN; q.len()];
-        attend(&mut Exec::new(3, 8), &mut got, &q, &k, &v, h, start_pos);
+        let (kh, vh) = (by_head(&k, h), by_head(&v, h));
+        attend(&mut Exec::new(3, 8), &mut got, &q, &kh, &vh, h, start_pos);
         got.iter()
             .zip(oracle(&q, &k, &v, h, start_pos))
             .fold(0.0f32, |m, (&g, w)| m.max((g - w).abs()))
@@ -166,7 +169,8 @@ mod tests {
         let (q, mut k) = (noise(3 * h.dim(), 3), noise(6 * h.kv_dim(), 5));
         let mut v = noise(6 * h.kv_dim(), 9);
         let mut base = vec![0.0; q.len()];
-        attend(&mut Exec::new(3, 8), &mut base, &q, &k, &v, h, 0);
+        let (kh, vh) = (by_head(&k, h), by_head(&v, h));
+        attend(&mut Exec::new(3, 8), &mut base, &q, &kh, &vh, h, 0);
 
         // Rows 3..6 sit strictly after every query position, so rewriting them
         // must not move a single output bit.
@@ -177,7 +181,8 @@ mod tests {
             }
         }
         let mut after = vec![0.0; q.len()];
-        attend(&mut Exec::new(3, 8), &mut after, &q, &k, &v, h, 0);
+        let (kh, vh) = (by_head(&k, h), by_head(&v, h));
+        attend(&mut Exec::new(3, 8), &mut after, &q, &kh, &vh, h, 0);
         assert_eq!(base, after);
     }
 
