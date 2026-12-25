@@ -3,11 +3,10 @@
 use super::{Exec, CHUNKS_PER_THREAD};
 use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
 
-/// Multiply-accumulates below which the fork-join costs more than the split.
-/// The threshold and the sweep behind it come from `mini-rust-inference`, where
-/// going serial everywhere cost 22% of decode on Llama-160M and 53% on
-/// TinyLlama. Neither figure was re-measured for this crate.
-const PAR_MIN_WORK: usize = 1 << 20;
+/// Multiply-accumulates below which one thread is faster than a split. At
+/// `1 << 20` every attention projection of Llama-160M runs serially, and on an
+/// M1 Pro with 8 threads that halves its decode rate. `1 << 15` is no faster.
+const PAR_MIN_WORK: usize = 1 << 17;
 
 /// 32 activations as Q8_0 stores them, with the scale already an `f32`.
 #[derive(Clone, Copy, Default)]
