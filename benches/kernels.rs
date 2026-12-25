@@ -8,39 +8,33 @@
 use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
-use inferrs::ops::{matmul_nt, matmul_q8, ActRow};
-use rayon::prelude::*;
-use rayon::ThreadPool;
+use inferrs::ops::{matmul_nt, matmul_q8, Exec};
 
 /// The baseline: one accumulator, so each dot product is a single chain of
-/// dependent `fadd`s. Output rows are spread over the pool exactly as
+/// dependent `fadd`s. Output rows are spread over the team exactly as
 /// `matmul_nt` spreads them, so at the same width the two rungs differ only in
-/// the dot product, and on one pool the two kernels differ only in the width.
+/// the dot product, and for one kernel the two teams differ only in the width.
 /// Two cache-blocked rungs used to sit here and both lost to the plain loop
 /// they were blocking, so neither survived into the engine.
-fn naive(a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
+fn naive(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
+    let width = ex.team.width();
     for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        crow.par_iter_mut()
-            .zip(w.par_chunks_exact(k))
-            .for_each(|(o, wrow)| *o = arow.iter().zip(wrow).map(|(x, y)| x * y).sum());
+        let chunk = n.div_ceil(4 * width);
+        let none = &mut vec![(); width];
+        ex.team.split(crow, chunk, none, |first, part, _| {
+            let rows = w[first * k..].chunks_exact(k);
+            for (o, wrow) in part.iter_mut().zip(rows) {
+                *o = arow.iter().zip(wrow).map(|(x, y)| x * y).sum();
+            }
+        });
     }
-}
-
-/// Built here rather than taken from the global pool, so every rung names its
-/// width. Decode runs the same way, inside `ThreadPool::install`.
-fn pool(threads: usize) -> ThreadPool {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build()
-        .unwrap()
 }
 
 fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// The warmup pass is there so the rayon rungs do not charge thread-pool
-/// startup to their first sample.
+/// The warmup pass is there so the first sample does not pay for page faults.
 fn time(reps: usize, mut run: impl FnMut()) -> Vec<Duration> {
     run();
     let mut out: Vec<Duration> = (0..reps)
@@ -56,13 +50,13 @@ fn time(reps: usize, mut run: impl FnMut()) -> Vec<Duration> {
 
 fn report(
     name: &str,
-    pool: &ThreadPool,
+    ex: &mut Exec,
     reps: usize,
     flops: f64,
     bytes: Option<f64>,
-    mut run: impl FnMut() + Send,
+    mut run: impl FnMut(&mut Exec),
 ) {
-    let d = time(reps, || pool.install(&mut run));
+    let d = time(reps, || run(ex));
     let med = d[d.len() / 2].as_secs_f64();
     let spread = d[d.len() - 1].as_secs_f64() / d[0].as_secs_f64();
     let bw = match bytes {
@@ -71,7 +65,7 @@ fn report(
     };
     println!(
         "  {name:<10} {:>2} thr {:9.2} ms {:7.1} GFLOP/s {bw}   spread {spread:.2}x",
-        pool.current_num_threads(),
+        ex.team.width(),
         med * 1e3,
         flops / med / 1e9,
     );
@@ -120,40 +114,44 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     // that changed both at once could not say which one bought the speedup,
     // and the thread speedup itself depends on which kernel it is applied to.
     println!("\n[{m}, {k}] x [{n}, {k}]ᵀ   {reps} reps");
-    for p in [&pool(1), &pool(cores())] {
-        report("naive", p, reps, flops, dense, || {
-            naive(&a, &wf, &mut c, k, n)
+    for t in [1, cores()] {
+        let ex = &mut Exec::new(t, 0);
+        report("naive", ex, reps, flops, dense, |ex| {
+            naive(ex, &a, &wf, &mut c, k, n)
         });
-        report("matmul_nt", p, reps, flops, dense, || {
-            matmul_nt(&a, &wf, &mut c, m, k, n)
+        report("matmul_nt", ex, reps, flops, dense, |ex| {
+            matmul_nt(ex, &a, &wf, &mut c, m, k, n)
         });
     }
     // Same FLOPs, a quarter of the weight bytes, and the only rung that decodes
     // its weight as it goes.
-    let mut act = ActRow::default();
-    report("matmul_q8", &pool(cores()), reps, flops, quant, || {
-        matmul_q8(&a, &w, &mut c, m, k, n, &mut act)
-    });
+    for t in [1, cores()] {
+        let ex = &mut Exec::new(t, 0);
+        report("matmul_q8", ex, reps, flops, quant, |ex| {
+            matmul_q8(ex, &a, &w, &mut c, m, k, n)
+        });
+    }
 }
 
 /// A ladder is only a comparison if every rung computes the same product.
 fn smoke() {
     let (m, k, n) = (5, 256, 192);
     let (a, wf) = (noise(m * k, 7), noise(n * k, 31));
+    let (one_thread, all) = (&mut Exec::new(1, 0), &mut Exec::new(cores(), 0));
     let mut want = vec![0.0f32; m * n];
-    naive(&a, &wf, &mut want, k, n);
+    naive(all, &a, &wf, &mut want, k, n);
     let mut got = vec![0.0f32; m * n];
-    matmul_nt(&a, &wf, &mut got, m, k, n);
+    matmul_nt(all, &a, &wf, &mut got, m, k, n);
 
-    // Rayon splits output rows and never the sum inside one, so the width
+    // The team splits output rows and never the sum inside one, so the width
     // must not move a single bit, for either kernel.
     let mut one = vec![0.0f32; m * n];
-    pool(1).install(|| matmul_nt(&a, &wf, &mut one, m, k, n));
+    matmul_nt(one_thread, &a, &wf, &mut one, m, k, n);
     assert!(one
         .iter()
         .zip(&got)
         .all(|(x, y)| x.to_bits() == y.to_bits()));
-    pool(1).install(|| naive(&a, &wf, &mut one, k, n));
+    naive(one_thread, &a, &wf, &mut one, k, n);
     assert!(one
         .iter()
         .zip(&want)
@@ -175,7 +173,7 @@ fn smoke() {
     let w = q8_weights(n, k / 32, 9);
     let mut deq = vec![0.0f32; n * k];
     dequantize_into(DType::Q8_0, &w, &mut deq);
-    matmul_q8(&a, &w, &mut got, m, k, n, &mut ActRow::default());
+    matmul_q8(all, &a, &w, &mut got, m, k, n);
     let (mut err, mut mag) = (0.0f64, 0.0f64);
     for (i, arow) in a.chunks_exact(k).enumerate() {
         for (j, wrow) in deq.chunks_exact(k).enumerate() {

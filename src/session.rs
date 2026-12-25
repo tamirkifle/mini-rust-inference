@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use crate::model::{Model, OpClock};
 use crate::sampling::Sampler;
-use crate::threads;
 use crate::tokenizer::Tokenizer;
 
 /// Wall clock for one `Session::generate`, split into its two halves.
@@ -27,7 +26,7 @@ pub struct Stats {
     /// Tokens in the KV cache when the run stopped.
     pub context: usize,
     pub stopped_at_eos: bool,
-    /// Width of the pool decode actually ran in, capped or not.
+    /// How many threads the kernels ran on.
     pub threads: usize,
     pub peak_rss: u64,
 }
@@ -131,6 +130,10 @@ impl<'a> Session<'a> {
         &self.tok
     }
 
+    pub fn threads(&self) -> usize {
+        self.model.threads()
+    }
+
     /// Clamped to the file's own context, so a caller sizing a prompt against
     /// it cannot ask `forward` for a position the cache has no row for.
     pub fn max_seq(&self) -> usize {
@@ -180,9 +183,7 @@ impl<'a> Session<'a> {
                     break;
                 }
                 // The cache holds 0..pos, so the token just pushed goes in at `pos`.
-                let model = &mut self.model;
-                let pos = self.pos;
-                logits = threads::with_decode_pool(|| model.forward(&[next], pos));
+                logits = self.model.forward(&[next], self.pos);
                 self.pos += 1;
                 stats.decode_passes += 1;
                 next = self.sampler.pick(logits);
@@ -193,7 +194,7 @@ impl<'a> Session<'a> {
         stats.ops = self.model.take_clock();
         stats.context = self.pos;
         stats.peak_rss = peak_rss();
-        stats.threads = threads::decode_threads();
+        stats.threads = self.model.threads();
         (out, stats)
     }
 }

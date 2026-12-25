@@ -1,4 +1,5 @@
-use crate::attention::{attend, Heads, Scores};
+use crate::attention::{attend, Heads};
+use crate::ops::Exec;
 
 /// Append-only K and V rows for every layer, preallocated for the whole run.
 pub struct KvCache {
@@ -7,7 +8,6 @@ pub struct KvCache {
     heads: Heads,
     n_layers: usize,
     max_seq: usize,
-    scores: Scores,
 }
 
 impl KvCache {
@@ -22,7 +22,6 @@ impl KvCache {
             heads,
             n_layers,
             max_seq,
-            scores: Scores::new(max_seq),
         }
     }
 
@@ -56,8 +55,10 @@ impl KvCache {
 
     /// One layer's attention: cache this step's rows, attend over all of them.
     /// `q` and `out` are `[n, n_heads * head_dim]` for the same `n` rows.
+    #[allow(clippy::too_many_arguments)]
     pub fn attend(
         &mut self,
+        ex: &mut Exec,
         layer: usize,
         pos: usize,
         out: &mut [f32],
@@ -68,7 +69,7 @@ impl KvCache {
         let heads = self.heads;
         self.append(layer, pos, k, v);
         let (k_ctx, v_ctx) = self.rows(layer, pos + k.len() / heads.kv_dim());
-        attend(out, q, k_ctx, v_ctx, heads, pos, &self.scores);
+        attend(ex, out, q, k_ctx, v_ctx, heads, pos);
     }
 
     pub fn max_seq(&self) -> usize {
@@ -97,6 +98,7 @@ mod tests {
         let (dim, kv) = (h.dim(), h.kv_dim());
         let steps = 16;
         let mut cache = KvCache::new(3, steps, h);
+        let mut ex = Exec::new(3, steps);
         let qkv: Vec<_> = (0..3)
             .map(|layer| {
                 let seed = 1 + 10 * layer as u32;
@@ -113,6 +115,7 @@ mod tests {
             for (layer, (q, k, v)) in qkv.iter().enumerate() {
                 let mut cached = vec![f32::NAN; dim];
                 cache.attend(
+                    &mut ex,
                     layer,
                     t,
                     &mut cached,
@@ -124,13 +127,13 @@ mod tests {
                 // the row for t, which is what the cache claims to shortcut.
                 let mut scratch = vec![0.0f32; (t + 1) * dim];
                 attend(
+                    &mut ex,
                     &mut scratch,
                     &q[..(t + 1) * dim],
                     &k[..(t + 1) * kv],
                     &v[..(t + 1) * kv],
                     h,
                     0,
-                    &Scores::new(steps),
                 );
                 assert_eq!(
                     cached.as_slice(),
@@ -153,11 +156,13 @@ mod tests {
         let v = noise(total * kv, 79);
 
         let mut one_shot = vec![0.0f32; total * dim];
-        attend(&mut one_shot, &q, &k, &v, h, 0, &Scores::new(total));
+        let mut ex = Exec::new(3, total);
+        attend(&mut ex, &mut one_shot, &q, &k, &v, h, 0);
 
         let mut cache = KvCache::new(1, total, h);
         let mut got = vec![f32::NAN; total * dim];
         cache.attend(
+            &mut ex,
             0,
             0,
             &mut got[..prompt * dim],
@@ -168,7 +173,7 @@ mod tests {
         for t in prompt..total {
             let (qs, ks) = (&q[t * dim..][..dim], &k[t * kv..][..kv]);
             let mut row = vec![f32::NAN; dim];
-            cache.attend(0, t, &mut row, qs, ks, &v[t * kv..][..kv]);
+            cache.attend(&mut ex, 0, t, &mut row, qs, ks, &v[t * kv..][..kv]);
             got[t * dim..][..dim].copy_from_slice(&row);
         }
         assert_eq!(got, one_shot);

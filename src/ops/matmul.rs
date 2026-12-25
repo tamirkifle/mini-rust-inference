@@ -1,6 +1,6 @@
 //! The f32 projection kernel, `C = A @ Wᵀ`.
 
-use rayon::prelude::*;
+use super::{Exec, CHUNKS_PER_THREAD};
 
 /// The number of independent accumulators one dot product is split across.
 ///
@@ -40,7 +40,7 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
 /// `c[i, j]` is the dot of row `i` of `a` with row `j` of `w`. Dequantizing an
 /// F16 or F32 weight leaves it in that order, and NT keeps this kernel and
 /// `matmul_q8` taking their weights the same way round.
-pub fn matmul_nt(a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
+pub fn matmul_nt(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
     assert_eq!(a.len(), m * k, "a is not {m}x{k}");
     assert_eq!(w.len(), n * k, "w is not {n}x{k}");
     assert_eq!(c.len(), m * n, "c is not {m}x{n}");
@@ -51,13 +51,18 @@ pub fn matmul_nt(a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usi
         c.fill(0.0);
         return;
     }
+    let Exec { team, scores, .. } = ex;
+    let chunk = n.div_ceil(team.width() * CHUNKS_PER_THREAD);
     // Splitting over output rows and not over k is what leaves each dot product
-    // whole, and a whole dot product sums in a fixed order however rayon
-    // chunks it. Decode is m = 1, where a split over m would have no work.
+    // whole, and a whole dot product sums in a fixed order whichever thread
+    // takes it. Decode is m = 1, where a split over m would have no work.
     for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        out.par_iter_mut()
-            .zip(w.par_chunks_exact(k))
-            .for_each(|(o, wrow)| *o = dot(row, wrow));
+        team.split(out, chunk, scores, |first, part, _| {
+            let rows = w[first * k..].chunks_exact(k);
+            for (o, wrow) in part.iter_mut().zip(rows) {
+                *o = dot(row, wrow);
+            }
+        });
     }
 }
 
@@ -99,7 +104,7 @@ mod tests {
     fn slack(m: usize, k: usize, n: usize) -> f32 {
         let (a, w) = (noise(m * k, 7), noise(n * k, 31));
         let mut c = vec![f32::NAN; m * n];
-        matmul_nt(&a, &w, &mut c, m, k, n);
+        matmul_nt(&mut Exec::new(4, 0), &a, &w, &mut c, m, k, n);
         let (want, mag) = naive(&a, &w, m, k, n);
         let bound = k as f32 * f32::EPSILON;
         (0..m * n).fold(0.0f32, |worst, i| {
@@ -115,12 +120,12 @@ mod tests {
         let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let w = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
         let mut c = [0.0; 4];
-        matmul_nt(&a, &w, &mut c, 2, 3, 2);
+        matmul_nt(&mut Exec::new(4, 0), &a, &w, &mut c, 2, 3, 2);
         assert_eq!(c, [50.0, 68.0, 122.0, 167.0]);
     }
 
     #[test]
-    fn shapes_rayon_has_to_split_unevenly() {
+    fn shapes_that_do_not_split_evenly() {
         for (m, k, n) in [(70, 101, 37), (65, 1, 65), (5, 96, 40), (3, 300, 8)] {
             let s = slack(m, k, n);
             assert!(s < 1.0, "{m}x{k}x{n}: {s:.3} of the rounding bound");
@@ -141,20 +146,20 @@ mod tests {
         let k = 11;
         let a: Vec<f32> = (0..k).map(|p| (1u32 << p) as f32).collect();
         let mut c = [0.0];
-        matmul_nt(&a, &vec![1.0; k], &mut c, 1, k, 1);
+        matmul_nt(&mut Exec::new(4, 0), &a, &vec![1.0; k], &mut c, 1, k, 1);
         assert_eq!(c[0], ((1u32 << k) - 1) as f32);
     }
 
     #[test]
     fn empty_dimensions_write_zeros_without_indexing_anything() {
         let mut c = [f32::NAN; 6];
-        matmul_nt(&[], &[], &mut c, 2, 0, 3);
+        matmul_nt(&mut Exec::new(4, 0), &[], &[], &mut c, 2, 0, 3);
         assert_eq!(c, [0.0; 6], "a sum over no terms is zero, not NaN");
-        matmul_nt(&[], &[0.0; 12], &mut [], 0, 4, 3);
-        matmul_nt(&[0.0; 12], &[], &mut [], 3, 4, 0);
+        matmul_nt(&mut Exec::new(4, 0), &[], &[0.0; 12], &mut [], 0, 4, 3);
+        matmul_nt(&mut Exec::new(4, 0), &[0.0; 12], &[], &mut [], 3, 4, 0);
     }
 
-    /// Rayon splits output rows, never the lanes inside one, so a dot product
+    /// The team splits output rows, never the lanes inside one, so a dot product
     /// sums in the same order however many threads take the row. Every gate
     /// that diffs raw token ids is only meaningful while that holds.
     #[test]
@@ -163,11 +168,7 @@ mod tests {
         let (a, w) = (noise(m * k, 7), noise(n * k, 31));
         let mut out = [vec![0.0; m * n], vec![0.0; m * n]];
         for (threads, c) in [1, 8].iter().zip(out.iter_mut()) {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(*threads)
-                .build()
-                .unwrap()
-                .install(|| matmul_nt(&a, &w, c, m, k, n));
+            matmul_nt(&mut Exec::new(*threads, 0), &a, &w, c, m, k, n);
         }
         assert_eq!(out[0], out[1]);
     }

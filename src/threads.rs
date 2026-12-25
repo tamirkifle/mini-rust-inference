@@ -1,117 +1,292 @@
-//! Decode runs in a private rayon pool capped at 16 threads; prefill keeps the
-//! global pool, being compute-bound and actually scaling. The 16 came from
-//! `mini-rust-inference` and has not been re-measured for this crate: every
-//! figure in this repo was taken on a 10-core laptop, where the cap never
-//! binds. Read it as a ceiling for machines wide enough to oversubscribe
-//! decode, not as a tuned width. The one sweep run here put both models at 6
-//! of the 10 available. `INFERRS_DECODE_THREADS` overrides it, and 0 uncaps.
+//! The threads every kernel runs on.
+//!
+//! A decode step is dozens of kernels of 20 to 400 microseconds, each split
+//! over all threads and joined before the next one starts. Rayon hands work to
+//! sleeping threads through a queue, and `cargo bench --bench stream` put that
+//! at 40 to 90 microseconds a split. Here the workers spin on one counter
+//! between jobs, so a split costs about one.
 
+use std::any::Any;
+use std::cell::UnsafeCell;
 use std::num::NonZeroUsize;
-use std::sync::OnceLock;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
-pub const DECODE_MAX_THREADS: usize = 16;
+/// A ceiling for wide machines, carried over from `mini-rust-inference`, where
+/// decode peaked at 16 threads on x86 nodes of 20 to 128.
+pub const MAX_THREADS: usize = 16;
 
-pub const DECODE_THREADS_ENV: &str = "INFERRS_DECODE_THREADS";
+pub const THREADS_ENV: &str = "INFERRS_THREADS";
 
-/// `None` means "stay on the global pool", the answer whenever a cap would not
-/// actually narrow it. Idle threads in a second pool buy nothing.
-fn resolve(available: usize, requested: Option<usize>) -> Option<usize> {
-    let cap = match requested {
-        Some(0) => return None,
-        Some(n) => n,
-        None => DECODE_MAX_THREADS,
-    };
-    (cap < available).then_some(cap)
+/// Polls before a worker gives its core back. Covers the serial work between
+/// two kernels and the sampling between two tokens; an idle session stops
+/// burning CPU within a millisecond or so.
+const SPINS: u32 = 1 << 15;
+
+type Job = *const (dyn Fn(usize) + Sync);
+
+/// On its own cache line pair, so the workers polling `epoch` are not slowed
+/// down by the others counting down `busy`.
+#[repr(align(128))]
+struct Line<T>(T);
+
+struct Shared {
+    /// Goes up by one per job, after `job` and `busy` are written.
+    epoch: Line<AtomicUsize>,
+    /// Workers that have not finished the current job.
+    busy: Line<AtomicUsize>,
+    job: UnsafeCell<Option<Job>>,
+    quit: AtomicBool,
+    panic: Mutex<Option<Box<dyn Any + Send>>>,
 }
 
-fn requested_from_env() -> Option<usize> {
-    let raw = std::env::var(DECODE_THREADS_ENV).ok()?;
+// SAFETY: `job` is the only field that is not `Sync`. `Team::run` writes it
+// while every worker waits for `epoch`, and they read it only after they see
+// the new value, which the Release/Acquire pair orders after the write.
+unsafe impl Sync for Shared {}
+unsafe impl Send for Shared {}
+
+/// The calling thread plus `width - 1` workers that run one closure together.
+/// `run` takes `&mut self`, so two jobs in flight do not compile.
+pub struct Team {
+    shared: Arc<Shared>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Team {
+    pub fn new(width: usize) -> Self {
+        let shared = Arc::new(Shared {
+            epoch: Line(AtomicUsize::new(0)),
+            busy: Line(AtomicUsize::new(0)),
+            job: UnsafeCell::new(None),
+            quit: AtomicBool::new(false),
+            panic: Mutex::new(None),
+        });
+        let workers = (1..width.max(1))
+            .map(|t| {
+                let shared = Arc::clone(&shared);
+                thread::Builder::new()
+                    .name(format!("inferrs-{t}"))
+                    .spawn(move || work(&shared, t))
+                    .expect("cannot start a worker thread")
+            })
+            .collect();
+        Self { shared, workers }
+    }
+
+    pub fn width(&self) -> usize {
+        self.workers.len() + 1
+    }
+
+    /// Call `f(t)` once on every thread, `t` in `0..width`, and return when the
+    /// last call has. A panic in any of them comes out here.
+    pub fn run(&mut self, f: &(dyn Fn(usize) + Sync)) {
+        if self.workers.is_empty() {
+            return f(0);
+        }
+        // SAFETY: only the lifetime changes. Nothing below returns or unwinds
+        // before `busy` is back to 0, and a worker does not touch `job` after
+        // its decrement, so `f` outlives every use of it.
+        let job = unsafe {
+            std::mem::transmute::<*const (dyn Fn(usize) + Sync + '_), Job>(std::ptr::from_ref(f))
+        };
+        unsafe { *self.shared.job.get() = Some(job) };
+        self.shared
+            .busy
+            .0
+            .store(self.workers.len(), Ordering::Relaxed);
+        self.shared.epoch.0.fetch_add(1, Ordering::Release);
+        // One atomic swap each unless the worker really is parked.
+        for w in &self.workers {
+            w.thread().unpark();
+        }
+        let mine = catch_unwind(AssertUnwindSafe(|| f(0)));
+        let mut spins = 0u32;
+        while self.shared.busy.0.load(Ordering::Acquire) != 0 {
+            // More threads than cores: the one waited for may need this core.
+            spins += 1;
+            if spins % SPINS == 0 {
+                thread::yield_now();
+            }
+            std::hint::spin_loop();
+        }
+        let theirs = self.shared.panic.lock().unwrap().take();
+        if let Some(p) = mine.err().or(theirs) {
+            resume_unwind(p);
+        }
+    }
+
+    /// Cut `out` into pieces of `chunk` and give each to whichever thread asks
+    /// next, so a slow core takes fewer of them. `f` gets the index its piece
+    /// starts at, and the thread's own entry of `scratch`.
+    pub fn split<T: Send, S: Send>(
+        &mut self,
+        out: &mut [T],
+        chunk: usize,
+        scratch: &mut [S],
+        f: impl Fn(usize, &mut [T], &mut S) + Sync,
+    ) {
+        assert!(chunk > 0, "a split needs a chunk size");
+        assert!(scratch.len() >= self.width(), "one scratch per thread");
+        if self.workers.is_empty() || out.len() <= chunk {
+            for (i, piece) in out.chunks_mut(chunk).enumerate() {
+                f(i * chunk, piece, &mut scratch[0]);
+            }
+            return;
+        }
+        let (len, next) = (out.len(), AtomicUsize::new(0));
+        let (out, scratch) = (Raw(out.as_mut_ptr()), Raw(scratch.as_mut_ptr()));
+        self.run(&|t| {
+            // SAFETY: `t` is this thread's alone for the whole of `run`.
+            let mine = unsafe { &mut *scratch.at(t) };
+            loop {
+                let start = next.fetch_add(1, Ordering::Relaxed) * chunk;
+                if start >= len {
+                    break;
+                }
+                // SAFETY: `fetch_add` hands every `start` out once, so the
+                // pieces do not overlap, and `out` stays borrowed until `run`
+                // returns.
+                let piece = unsafe {
+                    std::slice::from_raw_parts_mut(out.at(start), chunk.min(len - start))
+                };
+                f(start, piece, mine);
+            }
+        });
+    }
+}
+
+impl Drop for Team {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::Relaxed);
+        self.shared.epoch.0.fetch_add(1, Ordering::Release);
+        for w in self.workers.drain(..) {
+            w.thread().unpark();
+            // A worker catches its own panics, so there is nothing in here.
+            let _ = w.join();
+        }
+    }
+}
+
+/// A base pointer the threads of one job may share.
+struct Raw<T>(*mut T);
+
+// SAFETY: `split` gives every thread its own elements, and `T: Send` there.
+unsafe impl<T: Send> Sync for Raw<T> {}
+
+impl<T> Raw<T> {
+    unsafe fn at(&self, i: usize) -> *mut T {
+        unsafe { self.0.add(i) }
+    }
+}
+
+fn work(shared: &Shared, t: usize) {
+    let mut seen = 0usize;
+    loop {
+        let mut spins = 0;
+        while shared.epoch.0.load(Ordering::Acquire) == seen {
+            if spins < SPINS {
+                spins += 1;
+                std::hint::spin_loop();
+            } else {
+                // Returns at once if `run` has unparked this thread since, and
+                // may return for no reason. The loop condition covers both.
+                thread::park();
+            }
+        }
+        // `run` cannot start another job until this one is counted down, so
+        // the counter is exactly one ahead.
+        seen = seen.wrapping_add(1);
+        if shared.quit.load(Ordering::Relaxed) {
+            return;
+        }
+        // SAFETY: see `Shared` for the read and `run` for the lifetime.
+        let job = unsafe { &*(*shared.job.get()).expect("an epoch comes with a job") };
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| job(t))) {
+            *shared.panic.lock().unwrap() = Some(p);
+        }
+        shared.busy.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// How many threads a model gets, from the machine and `INFERRS_THREADS`.
+pub fn width() -> usize {
+    let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    resolve(cores, requested())
+}
+
+fn resolve(cores: usize, requested: Option<usize>) -> usize {
+    match requested {
+        // Spinning threads that share a core wait for each other, so asking
+        // for more than there are is never what someone wants.
+        Some(n) => n.clamp(1, cores),
+        None => cores.min(MAX_THREADS),
+    }
+}
+
+fn requested() -> Option<usize> {
+    let raw = std::env::var(THREADS_ENV).ok()?;
     match raw.trim() {
         "" => None,
         // A typo here would silently measure the default width, so warn. Do
         // not abort: this should never stop someone generating text.
-        s => s.parse().ok().or_else(|| {
-            eprintln!("warning: {DECODE_THREADS_ENV}={raw:?} is not a thread count; ignoring it");
+        s => s.parse().ok().filter(|n| *n > 0).or_else(|| {
+            eprintln!("warning: {THREADS_ENV}={raw:?} is not a thread count; ignoring it");
             None
         }),
     }
-}
-
-fn pool() -> Option<&'static rayon::ThreadPool> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-        let width = resolve(cores, requested_from_env())?;
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(width)
-            .thread_name(|i| format!("inferrs-decode-{i}"))
-            .build()
-            .map_err(|e| {
-                eprintln!("warning: no {width}-thread decode pool ({e}); using the global")
-            })
-            .ok()
-    })
-    .as_ref()
-}
-
-/// `rayon::current_num_threads` is pool-relative, so the band split in
-/// `matmul_q8` picks up the narrower width with no kernel change. Band count
-/// cannot reorder a k-ascending chain, hence the bit-identity gate.
-pub fn with_decode_pool<T: Send, F: FnOnce() -> T + Send>(f: F) -> T {
-    match pool() {
-        Some(p) => p.install(f),
-        None => f(),
-    }
-}
-
-pub fn decode_threads() -> usize {
-    pool().map_or_else(
-        rayon::current_num_threads,
-        rayon::ThreadPool::current_num_threads,
-    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Lost wakeups and overlapping chunks both show up as a wrong count. The
+    /// pauses let workers park, which back-to-back jobs never do.
     #[test]
-    fn the_cap_binds_only_where_it_narrows_the_pool() {
-        assert_eq!(resolve(128, None), Some(DECODE_MAX_THREADS));
-        // An M1 Pro has 10 cores, so 16 is a no-op there; so is exactly 16,
-        // because a second pool of the same width buys nothing.
-        assert_eq!(resolve(10, None), None);
-        assert_eq!(resolve(DECODE_MAX_THREADS, None), None);
-        assert_eq!(
-            resolve(DECODE_MAX_THREADS + 1, None),
-            Some(DECODE_MAX_THREADS)
-        );
-        assert_eq!(resolve(1, None), None);
+    fn every_chunk_runs_exactly_once_over_many_jobs() {
+        let mut team = Team::new(4);
+        let mut out = vec![0u32; 1003];
+        let mut calls = vec![0usize; 4];
+        for job in 0..3000 {
+            if job % 1000 == 0 {
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+            team.split(&mut out, 7, &mut calls, |start, piece, calls| {
+                *calls += 1;
+                for (i, v) in piece.iter_mut().enumerate() {
+                    *v += (start + i) as u32;
+                }
+            });
+        }
+        assert!(out.iter().enumerate().all(|(i, &v)| v == 3000 * i as u32));
+        assert_eq!(calls.iter().sum::<usize>(), 3000 * 1003usize.div_ceil(7));
+    }
+
+    /// The job borrows the caller's stack, so a panic must wait for the other
+    /// threads before it leaves `run`, and the team must work afterwards.
+    #[test]
+    fn a_panic_on_any_thread_comes_out_of_run() {
+        let mut team = Team::new(3);
+        for bad in 0..3 {
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                team.run(&|t| assert!(t != bad, "thread {t}"));
+            }));
+            assert!(caught.is_err(), "the panic on thread {bad} was lost");
+            let hits = AtomicUsize::new(0);
+            team.run(&|_| _ = hits.fetch_add(1, Ordering::Relaxed));
+            assert_eq!(hits.into_inner(), 3);
+        }
     }
 
     #[test]
-    fn an_override_narrows_below_the_cap_but_never_above_the_machine() {
-        // The first line is the case the width gate runs on this laptop.
-        assert_eq!(resolve(10, Some(2)), Some(2));
-        assert_eq!(resolve(128, Some(32)), Some(32));
-        assert_eq!(resolve(10, Some(64)), None);
-        assert_eq!(resolve(10, Some(10)), None);
-    }
-
-    #[test]
-    fn zero_asks_for_the_global_pool_back() {
-        assert_eq!(resolve(128, Some(0)), None);
-        assert_eq!(resolve(10, Some(0)), None);
-    }
-
-    /// `install` must hand back the closure's value rather than swallow it, and
-    /// the pool it installs must be the one `current_num_threads` reports. That
-    /// equality is what lets the band split in `matmul_q8` stay unchanged.
-    #[test]
-    fn the_pool_is_what_the_kernels_see() {
-        let seen = with_decode_pool(rayon::current_num_threads);
-        assert_eq!(seen, decode_threads());
-        assert!(seen >= 1);
-        assert_eq!(with_decode_pool(|| 6 * 7), 42);
+    fn the_width_is_capped_and_an_override_is_not() {
+        assert_eq!(resolve(128, None), MAX_THREADS);
+        assert_eq!(resolve(10, None), 10);
+        assert_eq!(resolve(128, Some(32)), 32);
+        assert_eq!(resolve(10, Some(2)), 2);
+        assert_eq!(resolve(10, Some(64)), 10);
     }
 }

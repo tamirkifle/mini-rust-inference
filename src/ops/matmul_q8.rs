@@ -1,7 +1,6 @@
 //! W8A8 GEMM against Q8_0 weights read straight out of the mapping.
 
-use rayon::prelude::*;
-
+use super::{Exec, CHUNKS_PER_THREAD};
 use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
 
 /// Multiply-accumulates below which the fork-join costs more than the split.
@@ -10,13 +9,11 @@ use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
 /// TinyLlama. Neither figure was re-measured for this crate.
 const PAR_MIN_WORK: usize = 1 << 20;
 
-/// Buffers `matmul_q8` quantizes its activation row into. The caller keeps one
-/// across calls: every projection of every token needs it, and only the first
-/// call at a new width has to touch the heap.
-#[derive(Default)]
-pub struct ActRow {
-    q: Vec<i8>,
-    d: Vec<f32>,
+/// 32 activations as Q8_0 stores them, with the scale already an `f32`.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ActBlock {
+    d: f32,
+    q: [i8; Q8_ELEMS],
 }
 
 /// `c[i, j] = <a[i, ..], w[j, ..]>` for `w` the raw Q8_0 bytes of an `[n, k]`
@@ -24,15 +21,7 @@ pub struct ActRow {
 /// NN, because GGUF sets `ne[0]` to the input width. An output channel is
 /// therefore already contiguous, and the transpose an NN kernel would need at
 /// load is the allocation this path exists to avoid.
-pub fn matmul_q8(
-    a: &[f32],
-    w: &[u8],
-    c: &mut [f32],
-    m: usize,
-    k: usize,
-    n: usize,
-    act: &mut ActRow,
-) {
+pub fn matmul_q8(ex: &mut Exec, a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usize) {
     assert_eq!(a.len(), m * k, "a is not {m}x{k}");
     assert_eq!(c.len(), m * n, "c is not {m}x{n}");
     assert_eq!(k % Q8_ELEMS, 0, "k={k} is not whole Q8_0 blocks");
@@ -43,52 +32,49 @@ pub fn matmul_q8(
         return;
     }
 
-    act.q.resize(k, 0);
-    act.d.resize(nb, 0.0);
+    let Exec { team, act, scores } = ex;
+    act.resize(nb, ActBlock::default());
+    let chunk = if k * n < PAR_MIN_WORK {
+        n
+    } else {
+        n.div_ceil(team.width() * CHUNKS_PER_THREAD)
+    };
     for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        quantize_row(row, &mut act.q, &mut act.d);
-        let (aq, ad) = (&act.q, &act.d);
-        if m * k * n < PAR_MIN_WORK {
-            channels(w, aq, ad, out, 0);
-            continue;
-        }
-        let span = n.div_ceil(rayon::current_num_threads());
-        out.par_chunks_mut(span)
-            .enumerate()
-            .for_each(|(t, part)| channels(w, aq, ad, part, t * span));
+        quantize_row(row, act);
+        team.split(out, chunk, scores, |first, part, _| {
+            channels(w, act, part, first)
+        });
     }
 }
 
 /// One activation row to Q8_0: an `i8` per element, a scale per 32 rather than
 /// per row. On a synthetic outlier channel the test below measures 3.3x the
 /// relative error when one scale covers the whole row.
-fn quantize_row(a: &[f32], q: &mut [i8], d: &mut [f32]) {
-    let blocks = a.chunks_exact(Q8_ELEMS).zip(q.chunks_exact_mut(Q8_ELEMS));
-    for ((block, out), ds) in blocks.zip(d) {
+fn quantize_row(a: &[f32], act: &mut [ActBlock]) {
+    for (block, out) in a.chunks_exact(Q8_ELEMS).zip(act) {
         let amax = block.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
-        *ds = amax / 127.0;
+        out.d = amax / 127.0;
         // ggml reciprocates the rounded scale, not amax; one ulp apart, and
         // one ulp here is a whole quant step.
-        let inv = if *ds > 0.0 { 1.0 / *ds } else { 0.0 };
-        for (o, &v) in out.iter_mut().zip(block) {
+        let inv = if out.d > 0.0 { 1.0 / out.d } else { 0.0 };
+        for (o, &v) in out.q.iter_mut().zip(block) {
             *o = (v * inv).round().clamp(-127.0, 127.0) as i8;
         }
     }
 }
 
 /// Output channels `first .. first + out.len()` for one quantized row.
-fn channels(w: &[u8], aq: &[i8], ad: &[f32], out: &mut [f32], first: usize) {
-    let row_bytes = ad.len() * Q8_BYTES;
+fn channels(w: &[u8], act: &[ActBlock], out: &mut [f32], first: usize) {
+    let row_bytes = act.len() * Q8_BYTES;
     for (j, dst) in out.iter_mut().enumerate() {
         let row = &w[(first + j) * row_bytes..][..row_bytes];
         let mut acc = 0.0f32;
-        let pairs = row.chunks_exact(Q8_BYTES).zip(aq.chunks_exact(Q8_ELEMS));
-        for ((block, ablk), &da) in pairs.zip(ad) {
+        for (block, a) in row.chunks_exact(Q8_BYTES).zip(act) {
             let dw = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
             // Symmetric grids with no zero point, so a block is worth its
             // integer dot times the two scales, no cross terms. The scales
             // multiply each other first: one rounding, and it is ggml's order.
-            acc += dot32(&block[2..], ablk) as f32 * (da * dw);
+            acc += dot32(&block[2..], &a.q) as f32 * (a.d * dw);
         }
         *dst = acc;
     }
@@ -98,9 +84,8 @@ fn channels(w: &[u8], aq: &[i8], ad: &[f32], out: &mut [f32], first: usize) {
 /// `127 * 127 * 32 = 516_128`, so the integer part is exact and only the rescale
 /// above rounds. Fixed-length operands are what get `sdot.4s` out of LLVM here.
 #[inline]
-fn dot32(w: &[u8], a: &[i8]) -> i32 {
+fn dot32(w: &[u8], a: &[i8; Q8_ELEMS]) -> i32 {
     let w: &[u8; Q8_ELEMS] = w.try_into().expect("32 quants per block");
-    let a: &[i8; Q8_ELEMS] = a.try_into().expect("32 quants per block");
     w.iter()
         .zip(a)
         .map(|(&x, &y)| i32::from(x as i8) * i32::from(y))
@@ -161,7 +146,7 @@ mod tests {
 
     fn run(a: &[f32], w: &[u8], m: usize, k: usize, n: usize) -> Vec<f32> {
         let mut c = vec![f32::NAN; m * n];
-        matmul_q8(a, w, &mut c, m, k, n, &mut ActRow::default());
+        matmul_q8(&mut Exec::new(4, 0), a, w, &mut c, m, k, n);
         c
     }
 
@@ -197,18 +182,18 @@ mod tests {
         }
     }
 
-    /// 2*256*2048 is exactly PAR_MIN_WORK, so the case above crosses into the
-    /// rayon path. Only the split differs, and the split must not.
+    /// 1024*2048 is past PAR_MIN_WORK, so this one is split over the team.
+    /// Which thread takes a channel must not move a bit of it.
     #[test]
     fn the_parallel_split_is_bit_identical_to_the_serial_one() {
-        let (m, k, n) = (2, 256, 2048);
+        let (m, k, n) = (2, 1024, 2048);
         let (a, w) = (noise(m * k, 5), weights(n, k / 32, 9));
         let par = run(&a, &w, m, k, n);
         let mut ser = vec![f32::NAN; m * n];
-        let (mut aq, mut ad) = (vec![0i8; k], vec![0.0f32; k / 32]);
+        let mut act = vec![ActBlock::default(); k / 32];
         for (row, out) in a.chunks_exact(k).zip(ser.chunks_exact_mut(n)) {
-            quantize_row(row, &mut aq, &mut ad);
-            channels(&w, &aq, &ad, out, 0);
+            quantize_row(row, &mut act);
+            channels(&w, &act, out, 0);
         }
         assert_eq!(par, ser);
     }
@@ -243,11 +228,10 @@ mod tests {
         let amax = a.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         let d = amax / 127.0;
         let aq: Vec<f32> = a.iter().map(|v| (v / d).round() * d).collect();
-        let mut ad = vec![0.0f32; k / 32];
-        let mut q = vec![0i8; k];
-        quantize_row(&aq, &mut q, &mut ad);
+        let mut act = vec![ActBlock::default(); k / 32];
+        quantize_row(&aq, &mut act);
         let mut c = vec![0.0f32; n];
-        channels(&w, &q, &ad, &mut c, 0);
+        channels(&w, &act, &mut c, 0);
         let row = rel_l2(&c, &want);
 
         // Observed 1.3e-2 against 4.4e-2. One outlier in 1024 wrecks 31

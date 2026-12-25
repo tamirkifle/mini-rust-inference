@@ -1,7 +1,8 @@
 use crate::attention::KvCache;
 use crate::gguf::{Metadata, Result, TensorTable};
 use crate::model::{Config, Layer, Op, OpClock, Weights};
-use crate::ops::{rmsnorm, swiglu, ActRow, RopeTable};
+use crate::ops::{rmsnorm, swiglu, Exec, RopeTable};
+use crate::threads;
 
 /// Scratch for one `forward`, sized by the token count and kept across calls
 /// so decode allocates nothing. One token of TinyLlama is 88 KB of it, and the
@@ -18,7 +19,6 @@ struct Buffers {
     up: Vec<f32>,
     delta: Vec<f32>,
     logits: Vec<f32>,
-    act: ActRow,
 }
 
 impl Buffers {
@@ -48,6 +48,7 @@ pub struct Model<'a> {
     rope: RopeTable,
     cache: KvCache,
     buf: Buffers,
+    ex: Exec,
     clock: OpClock,
 }
 
@@ -72,6 +73,7 @@ impl<'a> Model<'a> {
             rope,
             cache,
             buf: Buffers::default(),
+            ex: Exec::new(threads::width(), max_seq),
             clock: OpClock::default(),
         }
     }
@@ -82,6 +84,10 @@ impl<'a> Model<'a> {
 
     pub fn max_seq(&self) -> usize {
         self.cache.max_seq()
+    }
+
+    pub fn threads(&self) -> usize {
+        self.ex.team.width()
     }
 
     /// What the last `forward` returned.
@@ -105,6 +111,7 @@ impl<'a> Model<'a> {
             rope,
             cache,
             buf,
+            ex,
             clock,
         } = self;
         let c = &weights.config;
@@ -124,14 +131,14 @@ impl<'a> Model<'a> {
             weights.token_embd.row_into(id as usize, row);
         }
         for (layer, w) in weights.layers.iter().enumerate() {
-            block(w, layer, pos, c, rope, cache, buf, clock);
+            block(ex, w, layer, pos, c, rope, cache, buf, clock);
         }
         let last = &buf.x[(n - 1) * c.embed..];
         rmsnorm(&mut buf.norm[..c.embed], last, &weights.out_norm, c.rms_eps);
         clock.lap(Op::Rest);
         weights
             .lm_head()
-            .forward(&buf.norm[..c.embed], &mut buf.logits, 1, &mut buf.act);
+            .forward(ex, &buf.norm[..c.embed], &mut buf.logits, 1);
         clock.lap(Op::LmHead);
         &buf.logits
     }
@@ -141,6 +148,7 @@ impl<'a> Model<'a> {
 /// and adds its result back. Norming over `b.x` instead is the silent bug here.
 #[allow(clippy::too_many_arguments)]
 fn block(
+    ex: &mut Exec,
     w: &Layer,
     layer: usize,
     pos: usize,
@@ -153,9 +161,9 @@ fn block(
     let n = b.x.len() / c.embed;
     norm_rows(&mut b.norm, &b.x, &w.attn_norm, c.rms_eps);
     clock.lap(Op::Rest);
-    w.wq.forward(&b.norm, &mut b.q, n, &mut b.act);
-    w.wk.forward(&b.norm, &mut b.k, n, &mut b.act);
-    w.wv.forward(&b.norm, &mut b.v, n, &mut b.act);
+    w.wq.forward(ex, &b.norm, &mut b.q, n);
+    w.wk.forward(ex, &b.norm, &mut b.k, n);
+    w.wv.forward(ex, &b.norm, &mut b.v, n);
     clock.lap(Op::Qkv);
     // Q and K rotate; V does not. Row t of this call is absolute position
     // pos + t, which is the whole of what separates prefill from decode.
@@ -166,20 +174,20 @@ fn block(
         rope.apply(row, pos + t);
     }
     clock.lap(Op::Rest);
-    cache.attend(layer, pos, &mut b.attn, &b.q, &b.k, &b.v);
+    cache.attend(ex, layer, pos, &mut b.attn, &b.q, &b.k, &b.v);
     clock.lap(Op::Attention);
-    w.wo.forward(&b.attn, &mut b.delta, n, &mut b.act);
+    w.wo.forward(ex, &b.attn, &mut b.delta, n);
     clock.lap(Op::AttnOut);
     add(&mut b.x, &b.delta);
 
     norm_rows(&mut b.norm, &b.x, &w.ffn_norm, c.rms_eps);
     clock.lap(Op::Rest);
-    w.gate.forward(&b.norm, &mut b.gate, n, &mut b.act);
-    w.up.forward(&b.norm, &mut b.up, n, &mut b.act);
+    w.gate.forward(ex, &b.norm, &mut b.gate, n);
+    w.up.forward(ex, &b.norm, &mut b.up, n);
     clock.lap(Op::GateUp);
     swiglu(&mut b.gate, &b.up);
     clock.lap(Op::Rest);
-    w.down.forward(&b.gate, &mut b.delta, n, &mut b.act);
+    w.down.forward(ex, &b.gate, &mut b.delta, n);
     clock.lap(Op::Down);
     add(&mut b.x, &b.delta);
 }

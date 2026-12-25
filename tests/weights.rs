@@ -5,7 +5,7 @@ mod fixture;
 
 use inferrs::gguf::{dequantize, Cursor, Error, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::Weights;
-use inferrs::ops::ActRow;
+use inferrs::ops::Exec;
 
 struct Want {
     file: &'static str,
@@ -171,7 +171,7 @@ fn a_one_hot_activation_picks_out_a_weight_column() {
     let mut out = vec![f32::NAN; n];
     w.layers[0]
         .wq
-        .forward(&a, &mut out, 1, &mut ActRow::default());
+        .forward(&mut Exec::new(4, 0), &a, &mut out, 1);
     for i in 0..n {
         let want = full[i * k + 3];
         assert!(

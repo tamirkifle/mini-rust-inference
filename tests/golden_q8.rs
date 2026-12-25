@@ -9,7 +9,7 @@ use inferrs::gguf::{
     dequantize, dequantize_into, tensor_bytes, Cursor, DType, Header, Mapping, Metadata,
     TensorTable,
 };
-use inferrs::ops::{matmul_q8, ActRow};
+use inferrs::ops::{matmul_q8, Exec};
 use json::Golden;
 
 const GOLDENS: &[(&str, &str)] = &[
@@ -123,7 +123,7 @@ fn the_direct_kernel_tracks_the_dequantized_product() {
         let n_out = deq.len() / k_in;
         let a: Vec<f32> = (0..k_in).map(|j| (j as f64 * 0.01).sin() as f32).collect();
         let mut got = vec![f32::NAN; n_out];
-        matmul_q8(&a, &raw, &mut got, 1, k_in, n_out, &mut ActRow::default());
+        matmul_q8(&mut Exec::new(4, 0), &a, &raw, &mut got, 1, k_in, n_out);
 
         // Same reference the golden JSON checks in the test above, so a wrong
         // one would have to be wrong in both this file and the Python tool.

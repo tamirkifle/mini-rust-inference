@@ -9,7 +9,6 @@ use inferrs::gguf::{self, Cursor, Error, Header, Mapping, Metadata, TensorTable}
 use inferrs::model::{Model, Weights};
 use inferrs::sampling::Sampler;
 use inferrs::session::{peak_rss, Session};
-use inferrs::threads;
 use inferrs::tokenizer::Tokenizer;
 
 /// Default KV-cache capacity. `Model::new` clamps whatever it is given down to
@@ -261,7 +260,7 @@ fn bench(args: &[String]) -> Result<(), String> {
         Report {
             model: path.rsplit('/').next().unwrap_or(path).to_string(),
             load,
-            threads: threads::decode_threads(),
+            threads: session.threads(),
             steps: plan.steps,
             repeat: plan.repeat,
             points,
