@@ -3,7 +3,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
-use crate::model::Model;
+use crate::model::{Model, OpClock};
 use crate::sampling::Sampler;
 use crate::threads;
 use crate::tokenizer::Tokenizer;
@@ -19,6 +19,8 @@ pub struct Stats {
     /// Forward passes inside `decode`, one per token after the first.
     pub decode_passes: usize,
     pub decode: Duration,
+    /// The same decode time, split by kind of op.
+    pub ops: OpClock,
     /// Every token the sampler picked, EOS included. The first comes from
     /// prefill, so this is `decode_passes + 1` unless the run was `-n 0`.
     pub sampled: usize,
@@ -159,6 +161,7 @@ impl<'a> Session<'a> {
         let first = (steps > 0).then(|| self.sampler.pick(&logits));
         stats.prefill = start.elapsed();
         self.pos = ids.len();
+        self.model.take_clock();
 
         let mut out: Vec<u32> = Vec::with_capacity(steps);
         let start = Instant::now();
@@ -186,6 +189,7 @@ impl<'a> Session<'a> {
             }
         }
         stats.decode = start.elapsed();
+        stats.ops = self.model.take_clock();
         stats.context = self.pos;
         stats.peak_rss = peak_rss();
         stats.threads = threads::decode_threads();

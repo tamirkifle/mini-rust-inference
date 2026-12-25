@@ -1,6 +1,6 @@
 use crate::attention::KvCache;
 use crate::gguf::{Metadata, Result, TensorTable};
-use crate::model::{Config, Layer, Weights};
+use crate::model::{Config, Layer, Op, OpClock, Weights};
 use crate::ops::{rmsnorm, swiglu, RopeTable};
 
 /// Scratch for one `forward`, sized by the token count and kept across calls
@@ -46,6 +46,7 @@ pub struct Model<'a> {
     rope: RopeTable,
     cache: KvCache,
     buf: Buffers,
+    clock: OpClock,
 }
 
 impl<'a> Model<'a> {
@@ -69,6 +70,7 @@ impl<'a> Model<'a> {
             rope,
             cache,
             buf: Buffers::default(),
+            clock: OpClock::default(),
         }
     }
 
@@ -78,6 +80,11 @@ impl<'a> Model<'a> {
 
     pub fn max_seq(&self) -> usize {
         self.cache.max_seq()
+    }
+
+    /// Time per op since the last call, and start over from zero.
+    pub fn take_clock(&mut self) -> OpClock {
+        std::mem::take(&mut self.clock)
     }
 
     /// Logits for the last of `tokens`, which occupy positions `pos ..`. Only
@@ -91,6 +98,7 @@ impl<'a> Model<'a> {
             rope,
             cache,
             buf,
+            clock,
         } = self;
         let c = &weights.config;
         let n = tokens.len();
@@ -101,6 +109,7 @@ impl<'a> Model<'a> {
             pos + n,
             cache.max_seq()
         );
+        clock.start();
         buf.fit(n, c);
         for (t, &id) in tokens.iter().enumerate() {
             assert!((id as usize) < c.vocab, "token {id} is outside the vocab");
@@ -108,19 +117,22 @@ impl<'a> Model<'a> {
             weights.token_embd.row_into(id as usize, row);
         }
         for (layer, w) in weights.layers.iter().enumerate() {
-            block(w, layer, pos, c, rope, cache, buf);
+            block(w, layer, pos, c, rope, cache, buf, clock);
         }
         let last = &buf.x[(n - 1) * c.embed..];
         rmsnorm(&mut buf.norm[..c.embed], last, &weights.out_norm, c.rms_eps);
+        clock.lap(Op::Rest);
         weights
             .lm_head()
             .forward(&buf.norm[..c.embed], &mut buf.logits, 1);
+        clock.lap(Op::LmHead);
         &buf.logits
     }
 }
 
 /// One layer, in place on `b.x`. Each sublayer norms the stream into `b.norm`
 /// and adds its result back. Norming over `b.x` instead is the silent bug here.
+#[allow(clippy::too_many_arguments)]
 fn block(
     w: &Layer,
     layer: usize,
@@ -129,12 +141,15 @@ fn block(
     rope: &RopeTable,
     cache: &mut KvCache,
     b: &mut Buffers,
+    clock: &mut OpClock,
 ) {
     let n = b.x.len() / c.embed;
     norm_rows(&mut b.norm, &b.x, &w.attn_norm, c.rms_eps);
+    clock.lap(Op::Rest);
     w.wq.forward(&b.norm, &mut b.q, n);
     w.wk.forward(&b.norm, &mut b.k, n);
     w.wv.forward(&b.norm, &mut b.v, n);
+    clock.lap(Op::Qkv);
     // Q and K rotate; V does not. Row t of this call is absolute position
     // pos + t, which is the whole of what separates prefill from decode.
     for (t, row) in b.q.chunks_exact_mut(c.heads.dim()).enumerate() {
@@ -143,15 +158,22 @@ fn block(
     for (t, row) in b.k.chunks_exact_mut(c.heads.kv_dim()).enumerate() {
         rope.apply(row, pos + t);
     }
+    clock.lap(Op::Rest);
     cache.attend(layer, pos, &mut b.attn, &b.q, &b.k, &b.v);
+    clock.lap(Op::Attention);
     w.wo.forward(&b.attn, &mut b.delta, n);
+    clock.lap(Op::AttnOut);
     add(&mut b.x, &b.delta);
 
     norm_rows(&mut b.norm, &b.x, &w.ffn_norm, c.rms_eps);
+    clock.lap(Op::Rest);
     w.gate.forward(&b.norm, &mut b.gate, n);
     w.up.forward(&b.norm, &mut b.up, n);
+    clock.lap(Op::GateUp);
     swiglu(&mut b.gate, &b.up);
+    clock.lap(Op::Rest);
     w.down.forward(&b.gate, &mut b.delta, n);
+    clock.lap(Op::Down);
     add(&mut b.x, &b.delta);
 }
 
