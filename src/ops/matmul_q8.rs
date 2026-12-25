@@ -20,6 +20,18 @@ fn four() -> Option<Four> {
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         return Some(super::q8_neon::four);
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::is_x86_feature_detected as has;
+        if has!("avx2") && has!("f16c") {
+            let vnni = has!("avx512vnni") && has!("avx512vl");
+            return Some(if vnni {
+                super::q8_x86::four_vnni
+            } else {
+                super::q8_x86::four_avx2
+            });
+        }
+    }
     None
 }
 
