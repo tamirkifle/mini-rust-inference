@@ -6,8 +6,21 @@ use crate::threads::Team;
 /// 32 activations as Q8_0 stores them, with the scale already an `f32`.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ActBlock {
-    d: f32,
-    q: [i8; Q8_ELEMS],
+    pub(super) d: f32,
+    pub(super) q: [i8; Q8_ELEMS],
+}
+
+/// Channels `j .. j + 4` for one quantized row, from their four weight rows.
+/// The same bits as `dot` on each of them.
+type Four = unsafe fn(&[u8], &[ActBlock]) -> [f32; 4];
+
+/// The kernel for this CPU, if there is one better than `dot`.
+fn four() -> Option<Four> {
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        return Some(super::q8_neon::four);
+    }
+    None
 }
 
 pub(super) fn check(w: &[u8], k: usize, n: usize) {
@@ -55,10 +68,23 @@ pub(super) fn channels(
     n: usize,
 ) {
     let nb = k / Q8_ELEMS;
-    for j in 0..n.min(out.len()) {
-        let wrow = &w[(first + j) * nb * Q8_BYTES..][..nb * Q8_BYTES];
-        for (i, dst) in out[j..].iter_mut().step_by(n).enumerate() {
-            *dst = dot(wrow, &act[(row + i) * nb..][..nb]);
+    let (width, bytes) = (n.min(out.len()), nb * Q8_BYTES);
+    let weights = |j: usize, rows: usize| &w[(first + j) * bytes..][..rows * bytes];
+    let act = |i: usize| &act[(row + i) * nb..][..nb];
+    let mut j = 0;
+    if let Some(four) = four() {
+        while j + 4 <= width {
+            for (i, dst) in out.chunks_mut(n).enumerate() {
+                // SAFETY: `four` returned it for this CPU.
+                let y = unsafe { four(weights(j, 4), act(i)) };
+                dst[j..j + 4].copy_from_slice(&y);
+            }
+            j += 4;
+        }
+    }
+    for j in j..width {
+        for (i, dst) in out.chunks_mut(n).enumerate() {
+            dst[j] = dot(weights(j, 1), act(i));
         }
     }
 }
@@ -192,6 +218,30 @@ mod tests {
                 channels(&w, &act, k, 0, 0, out, n);
             }
             assert_eq!(par, ser, "{m}x{k}x{n}");
+        }
+    }
+
+    /// Every weight byte there is, -128 too, against every sign of activation,
+    /// and scales from subnormal to large.
+    #[test]
+    fn the_simd_kernel_matches_the_scalar_one_bit_for_bit() {
+        let Some(four) = four() else { return };
+        let nb = 24;
+        let mut w = weights(4, nb, 77);
+        for (b, block) in w.chunks_exact_mut(Q8_BYTES).enumerate() {
+            let d = [0x0001u16, 0x0400, 0x2e66, 0x3c00, 0x7bff][b % 5];
+            block[..2].copy_from_slice(&d.to_le_bytes());
+            block[2 + b % 32] = 0x80;
+        }
+        let mut act = vec![ActBlock::default(); nb];
+        quantize_row(&noise(nb * Q8_ELEMS, 3), &mut act);
+        for (b, a) in act.iter_mut().enumerate() {
+            a.q[b % 32] = if b % 2 == 0 { 127 } else { -127 };
+        }
+        // SAFETY: `four` returned it for this CPU.
+        let got = unsafe { four(&w, &act) };
+        for (row, got) in w.chunks_exact(nb * Q8_BYTES).zip(got) {
+            assert_eq!(got.to_bits(), dot(row, &act).to_bits());
         }
     }
 
