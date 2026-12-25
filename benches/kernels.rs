@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
 use inferrs::ops::{matmul, split_products, Exec, Weight};
+use inferrs::threads::width;
 
 /// The baseline: one accumulator, so each dot product is a single chain of
 /// dependent `fadd`s. Output rows are spread over the team exactly as
@@ -30,10 +31,6 @@ fn naive(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], k: usize) {
             }
         }
     });
-}
-
-fn cores() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 /// The warmup pass is there so the first sample does not pay for page faults.
@@ -116,7 +113,7 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     // that changed both at once could not say which one bought the speedup,
     // and the thread speedup itself depends on which kernel it is applied to.
     println!("\n[{m}, {k}] x [{n}, {k}]ᵀ   {reps} reps");
-    for t in [1, cores()] {
+    for t in [1, width()] {
         let ex = &mut Exec::new(t, 0);
         report("naive", ex, reps, flops, dense, |ex| {
             naive(ex, &a, &wf, &mut c, k)
@@ -127,7 +124,7 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     }
     // Same FLOPs, a quarter of the weight bytes, and the only rung that decodes
     // its weight as it goes.
-    for t in [1, cores()] {
+    for t in [1, width()] {
         let ex = &mut Exec::new(t, 0);
         report("matmul q8", ex, reps, flops, quant, |ex| {
             matmul(ex, &a, m, k, [(Weight::Q8(&w), &mut c)])
@@ -139,7 +136,7 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
 fn smoke() {
     let (m, k, n) = (5, 256, 192);
     let (a, wf) = (noise(m * k, 7), noise(n * k, 31));
-    let (one_thread, all) = (&mut Exec::new(1, 0), &mut Exec::new(cores(), 0));
+    let (one_thread, all) = (&mut Exec::new(1, 0), &mut Exec::new(width(), 0));
     let mut want = vec![0.0f32; m * n];
     naive(all, &a, &wf, &mut want, k);
     let mut got = vec![0.0f32; m * n];
