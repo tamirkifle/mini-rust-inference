@@ -6,6 +6,7 @@
 //! at 40 to 90 microseconds a split. Here the workers spin on one counter
 //! between jobs, so a split costs about one.
 
+use crate::os::sysctl;
 use std::any::Any;
 use std::cell::UnsafeCell;
 use std::num::NonZeroUsize;
@@ -251,15 +252,18 @@ fn work(shared: &Shared, t: usize) {
 /// How many threads a model gets, from the machine and `INFERRS_THREADS`.
 pub fn width() -> usize {
     let cores = thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    resolve(cores, requested())
+    // Every split waits for its last piece, and an efficiency core needs
+    // several times as long for one. Linux names no such count.
+    let fast = sysctl(c"hw.perflevel0.physicalcpu").map_or(cores, |n| n as usize);
+    resolve(cores, fast, requested())
 }
 
-fn resolve(cores: usize, requested: Option<usize>) -> usize {
+fn resolve(cores: usize, fast: usize, requested: Option<usize>) -> usize {
     match requested {
         // Spinning threads that share a core wait for each other, so asking
         // for more than there are is never what someone wants.
         Some(n) => n.clamp(1, cores),
-        None => cores.min(MAX_THREADS),
+        None => fast.clamp(1, cores.min(MAX_THREADS)),
     }
 }
 
@@ -322,10 +326,11 @@ mod tests {
 
     #[test]
     fn the_width_is_capped_and_an_override_is_not() {
-        assert_eq!(resolve(128, None), MAX_THREADS);
-        assert_eq!(resolve(10, None), 10);
-        assert_eq!(resolve(128, Some(32)), 32);
-        assert_eq!(resolve(10, Some(2)), 2);
-        assert_eq!(resolve(10, Some(64)), 10);
+        assert_eq!(resolve(128, 128, None), MAX_THREADS);
+        assert_eq!(resolve(10, 8, None), 8);
+        assert_eq!(resolve(4, 8, None), 4);
+        assert_eq!(resolve(10, 8, Some(10)), 10);
+        assert_eq!(resolve(128, 128, Some(32)), 32);
+        assert_eq!(resolve(10, 8, Some(64)), 10);
     }
 }
