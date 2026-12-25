@@ -66,7 +66,56 @@ fn split_cost(team: &mut Team, chunk_us: f64, iters: u64) -> f64 {
     secs / SPLITS as f64 * 1e6 - chunk_us
 }
 
-/// `matmul_q8` over a 34 KB weight, repeated until it is the only thing the
+/// The core this thread is on right now.
+fn core() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn pthread_cpu_number_np(cpu: *mut usize) -> i32;
+        }
+        let mut cpu = 0;
+        // SAFETY: it writes one `size_t`.
+        unsafe { pthread_cpu_number_np(&mut cpu) };
+        cpu
+    }
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn sched_getcpu() -> i32;
+        }
+        // SAFETY: no arguments.
+        unsafe { sched_getcpu() }.max(0) as usize
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    0
+}
+
+/// One job of about 50 us per thread, cut `cut` times finer than the team is
+/// wide. Microseconds per job, and the time of every piece on each core. By
+/// core and not by thread, because the system moves threads around.
+fn shares(team: &mut Team, cut: usize, iters: u64) -> (f64, Vec<Vec<f64>>) {
+    const JOBS: usize = 2000;
+    let mut done = vec![0u8; team.width() * cut];
+    let mut took = vec![Vec::with_capacity(JOBS * done.len()); team.width()];
+    let t = Instant::now();
+    for _ in 0..JOBS {
+        team.split(&mut done, 1, &mut took, |_, _, took| {
+            let t = Instant::now();
+            black_box(spin(iters / cut as u64));
+            took.push((core(), t.elapsed().as_secs_f64() * 1e6));
+        });
+    }
+    let job = t.elapsed().as_secs_f64() * 1e6 / JOBS as f64;
+    let mut cores = Vec::new();
+    for (core, us) in took.into_iter().flatten() {
+        cores.resize_with(cores.len().max(core + 1), Vec::new);
+        cores[core].push(us);
+    }
+    cores.iter_mut().for_each(|c| c.sort_by(f64::total_cmp));
+    (job, cores)
+}
+
+/// The Q8_0 matmul over a 34 KB weight, repeated until it is the only thing the
 /// clock can see. GOP/s counts a multiply and an add per weight.
 fn in_cache(reps: usize) -> f64 {
     let (k, n) = (1024, 32);
@@ -120,6 +169,28 @@ fn main() {
             w / 1e9,
             split_cost(team, piece_us, iters)
         );
+    }
+    println!("one job of {piece_us:.1} us per thread, cut into more pieces");
+    println!("  threads  pieces each  job us");
+    for t in [6, 8, 10].into_iter().filter(|t| *t <= cores) {
+        let team = &mut Team::new(t);
+        for cut in [1, 4, 16] {
+            let (job, each) = shares(team, cut, iters);
+            println!("  {t:>7}  {cut:>11}  {job:>6.1}");
+            if t == cores && cut == 4 {
+                println!("    core: share of the pieces, us per piece at p50 and p95");
+                let all: usize = each.iter().map(Vec::len).sum();
+                for (i, us) in each.iter().enumerate().filter(|(_, us)| !us.is_empty()) {
+                    let share = 100.0 * us.len() as f64 / all as f64;
+                    let at = |q: usize| us[us.len() * q / 100];
+                    println!(
+                        "    {i:>4}: {share:>4.1}%  {:>5.1}  {:>5.1}",
+                        at(50),
+                        at(95)
+                    );
+                }
+            }
+        }
     }
     println!("matmul_q8 in L1, one thread: {:.1} GOP/s", in_cache(2000));
 }
