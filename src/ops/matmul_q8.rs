@@ -40,6 +40,9 @@ pub(super) fn quantize(team: &mut Team, a: &[f32], k: usize, act: &mut Vec<ActBl
     });
 }
 
+/// The largest `f32` under one half: 0.5 itself would round 0.49999997 up.
+const HALF: f32 = 0.499_999_97;
+
 /// One activation row to Q8_0: an `i8` per element, a scale per 32 rather than
 /// per row. On a synthetic outlier channel the test below measures 3.3x the
 /// relative error when one scale covers the whole row.
@@ -51,7 +54,10 @@ fn quantize_row(a: &[f32], act: &mut [ActBlock]) {
         // one ulp here is a whole quant step.
         let inv = if out.d > 0.0 { 1.0 / out.d } else { 0.0 };
         for (o, &v) in out.q.iter_mut().zip(block) {
-            *o = (v * inv).round().clamp(-127.0, 127.0) as i8;
+            // `f32::round` for every value here, but on x86-64 without SSE4.1
+            // that is a call into libm for each element.
+            let v = v * inv;
+            *o = (v + HALF.copysign(v)).clamp(-127.0, 127.0) as i8;
         }
     }
 }
