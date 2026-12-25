@@ -60,9 +60,9 @@ impl Sampler {
         }
     }
 
-    /// Temperature scales, then top-k truncates, then top-p truncates the tail
-    /// that is left, then the draw happens. Swapping the two truncations gives
-    /// a different token and both orders look plausible; this is llama.cpp's.
+    /// Top-k truncates, temperature scales, top-p truncates the tail that is
+    /// left, then the draw happens. Swapping the two truncations gives a
+    /// different token and both orders look plausible; this is llama.cpp's.
     pub fn pick(&mut self, logits: &[f32]) -> u32 {
         assert!(!logits.is_empty(), "no logits to sample from");
         if self.temperature <= 0.0 {
