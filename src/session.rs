@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use crate::model::{Model, OpClock};
-use crate::os::peak_rss;
+use crate::os::{peak_rss, Faults};
 use crate::sampling::Sampler;
 use crate::tokenizer::Tokenizer;
 
@@ -16,6 +16,9 @@ pub struct Stats {
     pub prompt_tokens: usize,
     /// Prompt forward plus sampling the first token: time to first token.
     pub prefill: Duration,
+    /// The mapped weights are first read in prefill, so their faults are here.
+    pub prefill_faults: Faults,
+    pub decode_faults: Faults,
     /// Forward passes inside `decode`, one per token after the first.
     pub decode_passes: usize,
     pub decode: Duration,
@@ -49,7 +52,7 @@ impl fmt::Display for Stats {
     /// 160M model loses 30.9% of it between context 95 and 831. Hence the
     /// trailing `at context N`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "load     {:.2}s", self.load.as_secs_f64())?;
+        writeln!(f, "load     {:.3}s", self.load.as_secs_f64())?;
         writeln!(
             f,
             "prefill  {} tokens in {:.2}s ({:.1} tok/s)",
@@ -73,13 +76,19 @@ impl fmt::Display for Stats {
             let total = self.prefill + self.decode;
             writeln!(
                 f,
-                "total    {} tokens in {:.2}s ({:.1} tok/s), first token at {:.2}s",
+                "total    {} tokens in {:.2}s ({:.1} tok/s), first token at {:.3}s",
                 self.sampled,
                 total.as_secs_f64(),
                 rate(self.sampled, total),
                 self.prefill.as_secs_f64(),
             )?;
         }
+        let (p, d) = (self.prefill_faults, self.decode_faults);
+        writeln!(
+            f,
+            "faults   prefill {} minor, {} major; decode {} minor, {} major",
+            p.minor, p.major, d.minor, d.major
+        )?;
         write!(f, "peak rss {:.1} MB", self.peak_rss as f64 / 1e6)
     }
 }
@@ -135,16 +144,17 @@ impl<'a> Session<'a> {
         // The first token comes out of the prompt's logits, so it is prefill's:
         // `-n 16` is one prefill and 15 decode passes, as llama.cpp counts it.
         // `-n 0` still prefills, which is how to time prefill alone.
-        let start = Instant::now();
+        let (start, faults) = (Instant::now(), Faults::now());
         self.model.forward(&ids, 0);
         self.model.take_clock();
         let mut logits = self.model.logits();
         let first = (steps > 0).then(|| self.sampler.pick(logits));
         stats.prefill = start.elapsed();
+        stats.prefill_faults = Faults::since(faults);
         self.pos = ids.len();
 
         let mut out: Vec<u32> = Vec::with_capacity(steps);
-        let start = Instant::now();
+        let (start, faults) = (Instant::now(), Faults::now());
         if let Some(mut next) = first {
             stats.sampled = 1;
             loop {
@@ -167,6 +177,7 @@ impl<'a> Session<'a> {
             }
         }
         stats.decode = start.elapsed();
+        stats.decode_faults = Faults::since(faults);
         stats.ops = self.model.take_clock();
         stats.context = self.pos;
         stats.peak_rss = peak_rss();

@@ -58,7 +58,7 @@ fn report(stats: &str) -> Report {
         decode_rate: field(2, 5).parse().unwrap(),
         context: field(2, 9).parse().unwrap(),
         sampled: field(3, 1).parse().unwrap(),
-        rss_mb: field(4, 2).parse().unwrap(),
+        rss_mb: field(5, 2).parse().unwrap(),
     }
 }
 

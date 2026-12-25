@@ -1,4 +1,4 @@
-//! The two things the engine asks the operating system for outside `std`.
+//! What the engine asks the operating system for outside `std`.
 
 use std::ffi::CStr;
 #[cfg(target_os = "macos")]
@@ -11,25 +11,57 @@ extern "C" {
     fn getrusage(who: i32, usage: *mut u8) -> i32;
 }
 
+/// `struct rusage` as machine words. It opens with two 16-byte timevals and
+/// then holds only `long`s, in the same order on macOS and Linux as far as this
+/// reads. Past that the two differ, and words skip declaring it.
+fn rusage() -> [i64; 32] {
+    const RUSAGE_SELF: i32 = 0;
+    let mut words = [0i64; 32];
+    // SAFETY: the struct is 144 bytes on both, and `words` is 256.
+    if unsafe { getrusage(RUSAGE_SELF, words.as_mut_ptr().cast()) } != 0 {
+        return [0; 32];
+    }
+    words
+}
+
 /// Peak resident set of this process, in bytes.
 ///
-/// `struct rusage` opens with two 16-byte timevals, so `ru_maxrss` is the fifth
-/// machine word on both platforms; reading words skips declaring the tail,
-/// which differs. The units differ too: macOS bytes, Linux kilobytes, which
-/// has been misread here before. Linux also carries the value across
-/// `execve`, so a fresh process floors at whatever it replaced.
+/// macOS counts it in bytes and Linux in kilobytes, which has been misread here
+/// before. Linux also carries the value across `execve`, so a fresh process
+/// floors at whatever it replaced.
 pub fn peak_rss() -> u64 {
-    const RUSAGE_SELF: i32 = 0;
-
-    let mut words = [0i64; 32];
-    if unsafe { getrusage(RUSAGE_SELF, words.as_mut_ptr().cast()) } != 0 {
-        return 0;
-    }
-    let maxrss = words[4].max(0) as u64;
+    let maxrss = rusage()[4].max(0) as u64;
     if cfg!(target_os = "macos") {
         maxrss
     } else {
         maxrss * 1024
+    }
+}
+
+/// Page faults of this process so far. A minor one finds its page in memory
+/// and only has to map it; a major one waits for the disk.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Faults {
+    pub minor: u64,
+    pub major: u64,
+}
+
+impl Faults {
+    pub fn now() -> Self {
+        let words = rusage();
+        Self {
+            minor: words[8].max(0) as u64,
+            major: words[9].max(0) as u64,
+        }
+    }
+
+    /// The ones since `earlier`.
+    pub fn since(earlier: Self) -> Self {
+        let now = Self::now();
+        Self {
+            minor: now.minor - earlier.minor,
+            major: now.major - earlier.major,
+        }
     }
 }
 
@@ -85,5 +117,20 @@ mod tests {
             "touched {CHUNK} bytes, peak rss reads {after}"
         );
         assert_eq!(pages[CHUNK - 4096], 1);
+    }
+
+    /// The first write to a fresh page is a minor fault, on every system. Pages
+    /// are 4 KB on x86 and 16 KB here, and a kernel may map a few at once.
+    #[test]
+    fn faults_count_the_pages_touched_first() {
+        const PAGES: usize = 4096;
+        let before = Faults::now();
+        let mut fresh = vec![0u8; PAGES * 16384];
+        for i in (0..fresh.len()).step_by(16384) {
+            fresh[i] = 1;
+        }
+        let got = Faults::since(before);
+        assert!(got.minor >= PAGES as u64 / 64, "{got:?} for {PAGES} pages");
+        assert_eq!(fresh[0], 1);
     }
 }
