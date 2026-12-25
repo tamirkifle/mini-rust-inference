@@ -1,12 +1,7 @@
 //! W8A8 GEMM against Q8_0 weights read straight out of the mapping.
 
-use super::{Exec, CHUNKS_PER_THREAD};
+use super::exec::{split_product, Exec};
 use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
-
-/// Multiply-accumulates below which one thread is faster than a split. At
-/// `1 << 20` every attention projection of Llama-160M runs serially, and on an
-/// M1 Pro with 8 threads that halves its decode rate. `1 << 15` is no faster.
-const PAR_MIN_WORK: usize = 1 << 17;
 
 /// 32 activations as Q8_0 stores them, with the scale already an `f32`.
 #[derive(Clone, Copy, Default)]
@@ -31,19 +26,16 @@ pub fn matmul_q8(ex: &mut Exec, a: &[f32], w: &[u8], c: &mut [f32], m: usize, k:
         return;
     }
 
-    let Exec { team, act, scores } = ex;
-    act.resize(nb, ActBlock::default());
-    let chunk = if k * n < PAR_MIN_WORK {
-        n
-    } else {
-        n.div_ceil(team.width() * CHUNKS_PER_THREAD)
-    };
-    for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        quantize_row(row, act);
-        team.split(out, chunk, scores, |first, part, _| {
-            channels(w, act, part, first)
-        });
-    }
+    let Exec { team, act, .. } = ex;
+    act.resize(m * nb, ActBlock::default());
+    // One row per piece, which leaves the single row of a decode step on this
+    // thread. That is 24 blocks or 176, a few microseconds.
+    team.split(act, nb, |at, out| {
+        quantize_row(&a[at * Q8_ELEMS..][..k], out)
+    });
+    split_product(team, c, [m, k, n], |row, first, out| {
+        channels(w, &act[row * nb..], nb, first, out, n)
+    });
 }
 
 /// One activation row to Q8_0: an `i8` per element, a scale per 32 rather than
@@ -62,21 +54,29 @@ fn quantize_row(a: &[f32], act: &mut [ActBlock]) {
     }
 }
 
-/// Output channels `first .. first + out.len()` for one quantized row.
-fn channels(w: &[u8], act: &[ActBlock], out: &mut [f32], first: usize) {
-    let row_bytes = act.len() * Q8_BYTES;
-    for (j, dst) in out.iter_mut().enumerate() {
+/// Channels `first ..` of one quantized row, or all `n` of several: `out` is a
+/// piece `split_product` cut and `act` starts at its first row. The weight row
+/// is the outer loop, so several rows read it from memory once.
+fn channels(w: &[u8], act: &[ActBlock], nb: usize, first: usize, out: &mut [f32], n: usize) {
+    let row_bytes = nb * Q8_BYTES;
+    for j in 0..n.min(out.len()) {
         let row = &w[(first + j) * row_bytes..][..row_bytes];
-        let mut acc = 0.0f32;
-        for (block, a) in row.chunks_exact(Q8_BYTES).zip(act) {
-            let dw = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
-            // Symmetric grids with no zero point, so a block is worth its
-            // integer dot times the two scales, no cross terms. The scales
-            // multiply each other first: one rounding, and it is ggml's order.
-            acc += dot32(&block[2..], &a.q) as f32 * (a.d * dw);
+        for (dst, act) in out[j..].iter_mut().step_by(n).zip(act.chunks_exact(nb)) {
+            *dst = dot(row, act);
         }
-        *dst = acc;
     }
+}
+
+fn dot(row: &[u8], act: &[ActBlock]) -> f32 {
+    let mut acc = 0.0f32;
+    for (block, a) in row.chunks_exact(Q8_BYTES).zip(act) {
+        let dw = f16_to_f32(u16::from_le_bytes([block[0], block[1]]));
+        // Symmetric grids with no zero point, so a block is worth its
+        // integer dot times the two scales, no cross terms. The scales
+        // multiply each other first: one rounding, and it is ggml's order.
+        acc += dot32(&block[2..], &a.q) as f32 * (a.d * dw);
+    }
+    acc
 }
 
 /// `i8 x i8` over one block into `i32`. The largest reachable magnitude is
@@ -181,20 +181,21 @@ mod tests {
         }
     }
 
-    /// 1024*2048 is past PAR_MIN_WORK, so this one is split over the team.
-    /// Which thread takes a channel must not move a bit of it.
+    /// Two rows are split by channel and nineteen by row. Which thread takes a
+    /// piece must not move a bit of it.
     #[test]
     fn the_parallel_split_is_bit_identical_to_the_serial_one() {
-        let (m, k, n) = (2, 1024, 2048);
-        let (a, w) = (noise(m * k, 5), weights(n, k / 32, 9));
-        let par = run(&a, &w, m, k, n);
-        let mut ser = vec![f32::NAN; m * n];
-        let mut act = vec![ActBlock::default(); k / 32];
-        for (row, out) in a.chunks_exact(k).zip(ser.chunks_exact_mut(n)) {
-            quantize_row(row, &mut act);
-            channels(&w, &act, out, 0);
+        for (m, k, n) in [(2, 1024, 2048), (19, 256, 70)] {
+            let (a, w) = (noise(m * k, 5), weights(n, k / 32, 9));
+            let par = run(&a, &w, m, k, n);
+            let mut ser = vec![f32::NAN; m * n];
+            let mut act = vec![ActBlock::default(); k / 32];
+            for (row, out) in a.chunks_exact(k).zip(ser.chunks_exact_mut(n)) {
+                quantize_row(row, &mut act);
+                channels(&w, &act, k / 32, 0, out, n);
+            }
+            assert_eq!(par, ser, "{m}x{k}x{n}");
         }
-        assert_eq!(par, ser);
     }
 
     /// An all-zero block has amax 0, so the scale is 0 and the reciprocal is
@@ -230,7 +231,7 @@ mod tests {
         let mut act = vec![ActBlock::default(); k / 32];
         quantize_row(&aq, &mut act);
         let mut c = vec![0.0f32; n];
-        channels(&w, &act, &mut c, 0);
+        channels(&w, &act, k / 32, 0, &mut c, n);
         let row = rel_l2(&c, &want);
 
         // Observed 1.3e-2 against 4.4e-2. One outlier in 1024 wrecks 31

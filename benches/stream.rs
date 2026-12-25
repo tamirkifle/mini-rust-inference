@@ -33,7 +33,7 @@ fn best(mut run: impl FnMut()) -> f64 {
 fn read(team: &mut Team, x: &[u64], sums: &mut [u64]) {
     let (width, sums) = (team.width(), sums);
     let band = x.len().div_ceil(width);
-    team.split(sums, 1, &mut vec![(); width], |t, sum, _| {
+    team.split(sums, 1, |t, sum| {
         let mine = &x[(t * band).min(x.len())..((t + 1) * band).min(x.len())];
         sum[0] = mine.iter().fold(0u64, |s, &v| s.wrapping_add(v));
     });
@@ -42,7 +42,7 @@ fn read(team: &mut Team, x: &[u64], sums: &mut [u64]) {
 fn triad(team: &mut Team, a: &mut [f64], b: &[f64], c: &[f64]) {
     let width = team.width();
     let band = a.len().div_ceil(width);
-    team.split(a, band, &mut vec![(); width], |at, a, _| {
+    team.split(a, band, |at, a| {
         for ((x, &y), &z) in a.iter_mut().zip(&b[at..]).zip(&c[at..]) {
             *x = y + 3.0 * z;
         }

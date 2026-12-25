@@ -125,8 +125,20 @@ impl Team {
 
     /// Cut `out` into pieces of `chunk` and give each to whichever thread asks
     /// next, so a slow core takes fewer of them. `f` gets the index its piece
-    /// starts at, and the thread's own entry of `scratch`.
-    pub fn split<T: Send, S: Send>(
+    /// starts at.
+    pub fn split<T: Send>(
+        &mut self,
+        out: &mut [T],
+        chunk: usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
+        // Zero-sized, so this `vec!` does not allocate.
+        let mut none = vec![(); self.width()];
+        self.split_with(out, chunk, &mut none, |start, piece, _| f(start, piece));
+    }
+
+    /// `split`, with an entry of `scratch` for each thread.
+    pub fn split_with<T: Send, S: Send>(
         &mut self,
         out: &mut [T],
         chunk: usize,
@@ -268,7 +280,7 @@ mod tests {
             if job % 1000 == 0 {
                 thread::sleep(std::time::Duration::from_millis(20));
             }
-            team.split(&mut out, 7, &mut calls, |start, piece, calls| {
+            team.split_with(&mut out, 7, &mut calls, |start, piece, calls| {
                 *calls += 1;
                 for (i, v) in piece.iter_mut().enumerate() {
                     *v += (start + i) as u32;

@@ -1,6 +1,6 @@
 //! The f32 projection kernel, `C = A @ Wᵀ`.
 
-use super::{Exec, CHUNKS_PER_THREAD};
+use super::exec::{split_product, Exec};
 
 /// The number of independent accumulators one dot product is split across.
 ///
@@ -51,19 +51,20 @@ pub fn matmul_nt(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], m: usize, k
         c.fill(0.0);
         return;
     }
-    let Exec { team, scores, .. } = ex;
-    let chunk = n.div_ceil(team.width() * CHUNKS_PER_THREAD);
-    // Splitting over output rows and not over k is what leaves each dot product
-    // whole, and a whole dot product sums in a fixed order whichever thread
-    // takes it. Decode is m = 1, where a split over m would have no work.
-    for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        team.split(out, chunk, scores, |first, part, _| {
-            let rows = w[first * k..].chunks_exact(k);
-            for (o, wrow) in part.iter_mut().zip(rows) {
-                *o = dot(row, wrow);
+    // Never split over k: that leaves each dot product whole, and a whole dot
+    // product sums in a fixed order whichever thread takes it.
+    split_product(&mut ex.team, c, [m, k, n], |row, first, out| {
+        for j in 0..n.min(out.len()) {
+            let wrow = &w[(first + j) * k..][..k];
+            for (o, arow) in out[j..]
+                .iter_mut()
+                .step_by(n)
+                .zip(a[row * k..].chunks_exact(k))
+            {
+                *o = dot(arow, wrow);
             }
-        });
-    }
+        }
+    });
 }
 
 #[cfg(test)]

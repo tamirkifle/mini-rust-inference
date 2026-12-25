@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
-use inferrs::ops::{matmul_nt, matmul_q8, Exec};
+use inferrs::ops::{matmul_nt, matmul_q8, split_product, Exec};
 
 /// The baseline: one accumulator, so each dot product is a single chain of
 /// dependent `fadd`s. Output rows are spread over the team exactly as
@@ -17,17 +17,19 @@ use inferrs::ops::{matmul_nt, matmul_q8, Exec};
 /// Two cache-blocked rungs used to sit here and both lost to the plain loop
 /// they were blocking, so neither survived into the engine.
 fn naive(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
-    let width = ex.team.width();
-    for (arow, crow) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        let chunk = n.div_ceil(4 * width);
-        let none = &mut vec![(); width];
-        ex.team.split(crow, chunk, none, |first, part, _| {
-            let rows = w[first * k..].chunks_exact(k);
-            for (o, wrow) in part.iter_mut().zip(rows) {
+    let m = a.len() / k;
+    split_product(&mut ex.team, c, [m, k, n], |row, first, out| {
+        for j in 0..n.min(out.len()) {
+            let wrow = &w[(first + j) * k..][..k];
+            for (o, arow) in out[j..]
+                .iter_mut()
+                .step_by(n)
+                .zip(a[row * k..].chunks_exact(k))
+            {
                 *o = arow.iter().zip(wrow).map(|(x, y)| x * y).sum();
             }
-        });
-    }
+        }
+    });
 }
 
 fn cores() -> usize {

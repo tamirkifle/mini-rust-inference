@@ -29,7 +29,7 @@ pub fn attend(
     // One chunk per (query row, head): decode has one row, and splitting on
     // rows alone would leave every thread but one idle.
     let Exec { team, scores, .. } = ex;
-    team.split(out, hd, scores, |first, dst, scratch| {
+    team.split_with(out, hd, scores, |first, dst, scratch| {
         let i = first / hd;
         // `i` is that pair flattened head-fastest, so the head is the
         // remainder and the query row the quotient. Swapping the two reads
