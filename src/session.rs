@@ -49,7 +49,7 @@ impl fmt::Display for Stats {
     /// weights more than throughput: one 6-token prompt reads 36.2 tok/s on a
     /// cold run and 180.1 on the next, same binary. And decode rate is
     /// meaningless without its context, since attention is O(context) and the
-    /// 160M model loses 30.9% of it between context 95 and 831. Hence the
+    /// 160M model loses 29% of it between context 95 and 831. Hence the
     /// trailing `at context N`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "load     {:.3}s", self.load.as_secs_f64())?;

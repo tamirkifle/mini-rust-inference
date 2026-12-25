@@ -4,7 +4,7 @@
 //! over all threads and joined before the next one starts. Rayon hands work to
 //! sleeping threads through a queue, and `cargo bench --bench stream` put that
 //! at 40 to 90 microseconds a split. Here the workers spin on one counter
-//! between jobs, so a split costs about one.
+//! between jobs, and eight of them take six microseconds to hand out and join.
 
 use crate::os::sysctl;
 use std::any::Any;
@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-/// A ceiling for wide machines, carried over from `mini-rust-inference`, where
-/// decode peaked at 16 threads on x86 nodes of 20 to 128.
+/// A ceiling for wide machines, not a tuned value. On x86 nodes of 64 and 128
+/// CPUs, 16 threads decode within 10% of the best width, and 128 threads lose
+/// 32% to 55% of it.
 pub const MAX_THREADS: usize = 16;
 
 pub const THREADS_ENV: &str = "INFERRS_THREADS";
