@@ -25,6 +25,7 @@ usage: inferrs <model.gguf> --tensors [--offsets]
                         [--dump-logits <path>]
        inferrs bench <model.gguf> [--repeat <n>] [-n <tokens>]
                      [--contexts <n,n,n>] [--weights q8|f32] [--max-seq-len <n>]
+                     [--ops]
        inferrs compare <model.gguf> --ref <llama.cpp binary> [-n <tokens>]
                        [--weights q8|f32] [--max-seq-len <n>]";
 
@@ -265,6 +266,7 @@ fn bench(args: &[String]) -> Result<(), String> {
             repeat: plan.repeat,
             points,
             peak_rss: peak_rss(),
+            ops: args.iter().any(|a| a == "--ops"),
         }
     ))?;
     Ok(())

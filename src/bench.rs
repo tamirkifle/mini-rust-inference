@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use std::process::Command;
 use std::time::Duration;
 
+use crate::model::Op;
 use crate::session::Session;
 use crate::tokenizer::Tokenizer;
 
@@ -137,6 +138,8 @@ pub struct Point {
     pub context: usize,
     pub prefill: Vec<f64>,
     pub decode: Vec<f64>,
+    /// Milliseconds per decoded token, by op, one entry per pass.
+    pub ops: [Vec<f64>; Op::NAMES.len()],
 }
 
 pub struct Plan {
@@ -168,6 +171,7 @@ pub fn measure(session: &mut Session<'_>, plan: &Plan) -> Vec<Point> {
             context: 0,
             prefill: Vec::new(),
             decode: Vec::new(),
+            ops: Default::default(),
         };
         for _ in 0..plan.repeat {
             let (_, stats) = session.generate(&prompt, plan.steps, &mut |_, _| {});
@@ -175,6 +179,9 @@ pub fn measure(session: &mut Session<'_>, plan: &Plan) -> Vec<Point> {
             point.context = stats.context;
             point.prefill.push(rate(stats.prompt_tokens, stats.prefill));
             point.decode.push(rate(stats.decode_passes, stats.decode));
+            for (ms, spent) in point.ops.iter_mut().zip(stats.ops.spent) {
+                ms.push(spent.as_secs_f64() * 1e3 / stats.decode_passes.max(1) as f64);
+            }
         }
         points.push(point);
     }
@@ -227,6 +234,8 @@ pub struct Report {
     pub repeat: usize,
     pub points: Vec<Point>,
     pub peak_rss: u64,
+    /// Print where a decoded token's time goes, under the throughput table.
+    pub ops: bool,
 }
 
 impl Report {
@@ -240,6 +249,27 @@ impl Report {
             s.push_str(&format!("  {:>7}", "spread"));
         }
         s
+    }
+
+    /// Median milliseconds per token for each op, a column per context.
+    fn budget(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "\ndecode ms per token\n  {:<10}", "context")?;
+        for p in &self.points {
+            write!(f, "  {:>8}        ", p.context)?;
+        }
+        let total = |p: &Point| p.ops.iter().map(|ms| median(ms)).sum::<f64>();
+        for (i, name) in Op::NAMES.iter().enumerate() {
+            write!(f, "\n  {name:<10}")?;
+            for p in &self.points {
+                let ms = median(&p.ops[i]);
+                write!(f, "  {ms:>8.3}  {:>4.1}%", 100.0 * ms / total(p))?;
+            }
+        }
+        write!(f, "\n  {:<10}", "sum")?;
+        for p in &self.points {
+            write!(f, "  {:>8.3}       ", total(p))?;
+        }
+        writeln!(f)
     }
 
     fn row(&self, p: &Point) -> String {
@@ -274,6 +304,9 @@ impl fmt::Display for Report {
         writeln!(f, "{}", self.header())?;
         for p in &self.points {
             writeln!(f, "{}", self.row(p))?;
+        }
+        if self.ops {
+            self.budget(f)?;
         }
         writeln!(f)?;
         write!(f, "peak rss  {:.1} MB", self.peak_rss as f64 / 1e6)
