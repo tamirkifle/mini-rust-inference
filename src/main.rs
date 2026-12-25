@@ -7,8 +7,9 @@ use inferrs::bench::{self, Machine, Plan, Report};
 use inferrs::compare;
 use inferrs::gguf::{self, Cursor, Error, Header, Mapping, Metadata, TensorTable};
 use inferrs::model::{Model, Weights};
+use inferrs::os::peak_rss;
 use inferrs::sampling::Sampler;
-use inferrs::session::{peak_rss, Session};
+use inferrs::session::Session;
 use inferrs::tokenizer::Tokenizer;
 
 /// Default KV-cache capacity. `Model::new` clamps whatever it is given down to

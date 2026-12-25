@@ -4,6 +4,7 @@ pub mod compare;
 pub mod gguf;
 pub mod model;
 pub mod ops;
+pub mod os;
 pub mod sampling;
 pub mod session;
 pub mod threads;

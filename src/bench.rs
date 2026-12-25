@@ -7,13 +7,14 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::model::Op;
+use crate::os::sysctl;
 use crate::session::Session;
 use crate::tokenizer::Tokenizer;
 
 /// Host facts, with `None` wherever the platform will not say.
 ///
 /// Core count is free. Memory is not, and neither `sysinfo` nor `libc` is worth
-/// a third dependency for four numbers, so this shells out and accepts that
+/// a dependency for three numbers, so this shells out for one and accepts that
 /// anything but macOS and Linux prints `unknown`.
 #[derive(Default)]
 pub struct Machine {
@@ -25,7 +26,7 @@ pub struct Machine {
 impl Machine {
     pub fn probe() -> Self {
         let (total_ram, free_ram) = if cfg!(target_os = "macos") {
-            (sysctl_u64("hw.memsize"), vm_stat_reclaimable())
+            (sysctl(c"hw.memsize"), vm_stat_reclaimable())
         } else if cfg!(target_os = "linux") {
             let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
             (
@@ -80,10 +81,6 @@ fn stdout_of(cmd: &str, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn sysctl_u64(key: &str) -> Option<u64> {
-    stdout_of("sysctl", &["-n", key])?.trim().parse().ok()
 }
 
 /// `Pages free` alone reads a few hundred MB on a machine with room to spare:
