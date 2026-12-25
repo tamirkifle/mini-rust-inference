@@ -19,3 +19,7 @@ codegen-units = 1
 [[bench]]
 name = "kernels"
 harness = false
+
+[[bench]]
+name = "stream"
+harness = false
