@@ -3,7 +3,7 @@ use crate::gguf::{
     dequantize, dequantize_into, tensor_bytes, DType, Error, Metadata, Result, TensorInfo,
     TensorTable, Q8_BYTES, Q8_ELEMS,
 };
-use crate::ops::{matmul_nt, matmul_q8, Exec};
+use crate::ops::{matmul, Exec, Weight};
 
 /// One projection, held the way the file holds it: `ne[0]` is the input width,
 /// so `[2048, 5632]` on disk is 5632 outputs of 2048 inputs each and every
@@ -38,9 +38,37 @@ impl<'a> Linear<'a> {
 
     /// `out[m, n_out] = a[m, k_in] @ Wᵀ`.
     pub fn forward(&self, ex: &mut Exec, a: &[f32], out: &mut [f32], m: usize) {
+        Self::forward_each(ex, a, m, [(self, out)]);
+    }
+
+    /// Several projections of the same rows in one fork-join.
+    pub fn forward_each<const N: usize>(
+        ex: &mut Exec,
+        a: &[f32],
+        m: usize,
+        outs: [(&Self, &mut [f32]); N],
+    ) {
+        let k = outs[0].0.k_in;
+        matmul(
+            ex,
+            a,
+            m,
+            k,
+            outs.map(|(w, out)| {
+                assert_eq!(
+                    (w.k_in, out.len()),
+                    (k, m * w.n_out),
+                    "not the same product"
+                );
+                (w.weight(), out)
+            }),
+        );
+    }
+
+    fn weight(&self) -> Weight<'_> {
         match &self.data {
-            Data::Q8(w) => matmul_q8(ex, a, w, out, m, self.k_in, self.n_out),
-            Data::F32(w) => matmul_nt(ex, a, w, out, m, self.k_in, self.n_out),
+            Data::Q8(w) => Weight::Q8(w),
+            Data::F32(w) => Weight::F32(w),
         }
     }
 

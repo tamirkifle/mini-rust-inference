@@ -1,6 +1,6 @@
 use crate::attention::KvCache;
 use crate::gguf::{Metadata, Result, TensorTable};
-use crate::model::{Config, Layer, Op, OpClock, Weights};
+use crate::model::{Config, Layer, Linear, Op, OpClock, Weights};
 use crate::ops::{rmsnorm, swiglu, Exec, RopeTable};
 use crate::threads;
 
@@ -161,9 +161,8 @@ fn block(
     let n = b.x.len() / c.embed;
     norm_rows(&mut b.norm, &b.x, &w.attn_norm, c.rms_eps);
     clock.lap(Op::Rest);
-    w.wq.forward(ex, &b.norm, &mut b.q, n);
-    w.wk.forward(ex, &b.norm, &mut b.k, n);
-    w.wv.forward(ex, &b.norm, &mut b.v, n);
+    let qkv = [(&w.wq, &mut b.q[..]), (&w.wk, &mut b.k), (&w.wv, &mut b.v)];
+    Linear::forward_each(ex, &b.norm, n, qkv);
     clock.lap(Op::Qkv);
     // Q and K rotate; V does not. Row t of this call is absolute position
     // pos + t, which is the whole of what separates prefill from decode.
@@ -182,8 +181,8 @@ fn block(
 
     norm_rows(&mut b.norm, &b.x, &w.ffn_norm, c.rms_eps);
     clock.lap(Op::Rest);
-    w.gate.forward(ex, &b.norm, &mut b.gate, n);
-    w.up.forward(ex, &b.norm, &mut b.up, n);
+    let gate_up = [(&w.gate, &mut b.gate[..]), (&w.up, &mut b.up)];
+    Linear::forward_each(ex, &b.norm, n, gate_up);
     clock.lap(Op::GateUp);
     swiglu(&mut b.gate, &b.up);
     clock.lap(Op::Rest);
@@ -209,7 +208,6 @@ fn add(x: &mut [f32], delta: &[f32]) {
 mod tests {
     use super::*;
     use crate::attention::Heads;
-    use crate::model::Linear;
     use crate::testutil::noise;
 
     /// Two layers, two query heads over one KV head, and a tied unembedding.

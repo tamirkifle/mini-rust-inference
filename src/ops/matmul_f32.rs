@@ -1,7 +1,5 @@
 //! The f32 projection kernel, `C = A @ Wᵀ`.
 
-use super::exec::{split_product, Exec};
-
 /// The number of independent accumulators one dot product is split across.
 ///
 /// Eight covers the ~2.6-cycle `fadd` latency measured below without asking
@@ -36,40 +34,29 @@ fn dot(x: &[f32], y: &[f32]) -> f32 {
         .fold(head, |s, (&a, &b)| s + a * b)
 }
 
-/// `C = A @ Wᵀ` for `a` of `[m, k]` and `w` in GGUF's own `[n, k]` order, so
-/// `c[i, j]` is the dot of row `i` of `a` with row `j` of `w`. Dequantizing an
-/// F16 or F32 weight leaves it in that order, and NT keeps this kernel and
-/// `matmul_q8` taking their weights the same way round.
-pub fn matmul_nt(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], m: usize, k: usize, n: usize) {
-    assert_eq!(a.len(), m * k, "a is not {m}x{k}");
-    assert_eq!(w.len(), n * k, "w is not {n}x{k}");
-    assert_eq!(c.len(), m * n, "c is not {m}x{n}");
-    // n == 0 would make chunks_exact_mut panic on a zero chunk size, and no
-    // projection in the engine is that shape, but the assert above is the only
-    // thing standing between a caller and that panic.
-    if k == 0 || n == 0 {
-        c.fill(0.0);
-        return;
-    }
-    // Never split over k: that leaves each dot product whole, and a whole dot
-    // product sums in a fixed order whichever thread takes it.
-    split_product(&mut ex.team, c, [m, k, n], |row, first, out| {
-        for j in 0..n.min(out.len()) {
-            let wrow = &w[(first + j) * k..][..k];
-            for (o, arow) in out[j..]
-                .iter_mut()
-                .step_by(n)
-                .zip(a[row * k..].chunks_exact(k))
-            {
-                *o = dot(arow, wrow);
-            }
+/// One piece of a product, as `split_products` cuts them. Never split over `k`:
+/// that leaves each dot product whole, and a whole dot product sums in a fixed
+/// order whichever thread takes it.
+pub(super) fn channels(
+    w: &[f32],
+    a: &[f32],
+    k: usize,
+    row: usize,
+    first: usize,
+    out: &mut [f32],
+    n: usize,
+) {
+    for j in 0..n.min(out.len()) {
+        let wrow = &w[(first + j) * k..][..k];
+        for (i, dst) in out[j..].iter_mut().step_by(n).enumerate() {
+            *dst = dot(&a[(row + i) * k..][..k], wrow);
         }
-    });
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::ops::{matmul, Exec, Weight};
     use crate::testutil::noise;
 
     /// `c[i,j] = sum_p a[i,p] * w[j,p]` accumulated in that order, alongside
@@ -105,7 +92,7 @@ mod tests {
     fn slack(m: usize, k: usize, n: usize) -> f32 {
         let (a, w) = (noise(m * k, 7), noise(n * k, 31));
         let mut c = vec![f32::NAN; m * n];
-        matmul_nt(&mut Exec::new(4, 0), &a, &w, &mut c, m, k, n);
+        matmul(&mut Exec::new(4, 0), &a, m, k, [(Weight::F32(&w), &mut c)]);
         let (want, mag) = naive(&a, &w, m, k, n);
         let bound = k as f32 * f32::EPSILON;
         (0..m * n).fold(0.0f32, |worst, i| {
@@ -121,7 +108,7 @@ mod tests {
         let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
         let w = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
         let mut c = [0.0; 4];
-        matmul_nt(&mut Exec::new(4, 0), &a, &w, &mut c, 2, 3, 2);
+        matmul(&mut Exec::new(4, 0), &a, 2, 3, [(Weight::F32(&w), &mut c)]);
         assert_eq!(c, [50.0, 68.0, 122.0, 167.0]);
     }
 
@@ -147,17 +134,41 @@ mod tests {
         let k = 11;
         let a: Vec<f32> = (0..k).map(|p| (1u32 << p) as f32).collect();
         let mut c = [0.0];
-        matmul_nt(&mut Exec::new(4, 0), &a, &vec![1.0; k], &mut c, 1, k, 1);
+        matmul(
+            &mut Exec::new(4, 0),
+            &a,
+            1,
+            k,
+            [(Weight::F32(&vec![1.0; k]), &mut c)],
+        );
         assert_eq!(c[0], ((1u32 << k) - 1) as f32);
     }
 
     #[test]
     fn empty_dimensions_write_zeros_without_indexing_anything() {
         let mut c = [f32::NAN; 6];
-        matmul_nt(&mut Exec::new(4, 0), &[], &[], &mut c, 2, 0, 3);
+        matmul(
+            &mut Exec::new(4, 0),
+            &[],
+            2,
+            0,
+            [(Weight::F32(&[]), &mut c)],
+        );
         assert_eq!(c, [0.0; 6], "a sum over no terms is zero, not NaN");
-        matmul_nt(&mut Exec::new(4, 0), &[], &[0.0; 12], &mut [], 0, 4, 3);
-        matmul_nt(&mut Exec::new(4, 0), &[0.0; 12], &[], &mut [], 3, 4, 0);
+        matmul(
+            &mut Exec::new(4, 0),
+            &[],
+            0,
+            4,
+            [(Weight::F32(&[0.0; 12]), &mut [])],
+        );
+        matmul(
+            &mut Exec::new(4, 0),
+            &[0.0; 12],
+            3,
+            4,
+            [(Weight::F32(&[]), &mut [])],
+        );
     }
 
     /// The team splits output rows, never the lanes inside one, so a dot product
@@ -169,7 +180,13 @@ mod tests {
         let (a, w) = (noise(m * k, 7), noise(n * k, 31));
         let mut out = [vec![0.0; m * n], vec![0.0; m * n]];
         for (threads, c) in [1, 8].iter().zip(out.iter_mut()) {
-            matmul_nt(&mut Exec::new(*threads, 0), &a, &w, c, m, k, n);
+            matmul(
+                &mut Exec::new(*threads, 0),
+                &a,
+                m,
+                k,
+                [(Weight::F32(&w), c)],
+            );
         }
         assert_eq!(out[0], out[1]);
     }

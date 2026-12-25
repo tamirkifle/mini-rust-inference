@@ -9,7 +9,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use inferrs::ops::{matmul_q8, Exec};
+use inferrs::ops::{matmul, Exec, Weight};
 use inferrs::threads::Team;
 
 /// Per array. STREAM asks for four times the last cache; this laptop's system
@@ -33,7 +33,7 @@ fn best(mut run: impl FnMut()) -> f64 {
 fn read(team: &mut Team, x: &[u64], sums: &mut [u64]) {
     let (width, sums) = (team.width(), sums);
     let band = x.len().div_ceil(width);
-    team.split(sums, 1, |t, sum| {
+    team.split(sums, 1, &mut vec![(); width], |t, sum, _| {
         let mine = &x[(t * band).min(x.len())..((t + 1) * band).min(x.len())];
         sum[0] = mine.iter().fold(0u64, |s, &v| s.wrapping_add(v));
     });
@@ -42,7 +42,7 @@ fn read(team: &mut Team, x: &[u64], sums: &mut [u64]) {
 fn triad(team: &mut Team, a: &mut [f64], b: &[f64], c: &[f64]) {
     let width = team.width();
     let band = a.len().div_ceil(width);
-    team.split(a, band, |at, a| {
+    team.split(a, band, &mut vec![(); width], |at, a, _| {
         for ((x, &y), &z) in a.iter_mut().zip(&b[at..]).zip(&c[at..]) {
             *x = y + 3.0 * z;
         }
@@ -76,7 +76,13 @@ fn in_cache(reps: usize) -> f64 {
     let mut ex = Exec::new(1, 0);
     let secs = best(|| {
         for _ in 0..reps {
-            matmul_q8(&mut ex, black_box(&a), black_box(&w), &mut c, 1, k, n);
+            matmul(
+                &mut ex,
+                black_box(&a),
+                1,
+                k,
+                [(Weight::Q8(black_box(&w)), &mut c)],
+            );
         }
     });
     black_box(&c);

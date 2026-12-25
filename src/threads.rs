@@ -125,55 +125,66 @@ impl Team {
 
     /// Cut `out` into pieces of `chunk` and give each to whichever thread asks
     /// next, so a slow core takes fewer of them. `f` gets the index its piece
-    /// starts at.
-    pub fn split<T: Send>(
-        &mut self,
-        out: &mut [T],
-        chunk: usize,
-        f: impl Fn(usize, &mut [T]) + Sync,
-    ) {
-        // Zero-sized, so this `vec!` does not allocate.
-        let mut none = vec![(); self.width()];
-        self.split_with(out, chunk, &mut none, |start, piece, _| f(start, piece));
-    }
-
-    /// `split`, with an entry of `scratch` for each thread.
-    pub fn split_with<T: Send, S: Send>(
+    /// starts at, and the thread's own entry of `scratch`.
+    pub fn split<T: Send, S: Send>(
         &mut self,
         out: &mut [T],
         chunk: usize,
         scratch: &mut [S],
         f: impl Fn(usize, &mut [T], &mut S) + Sync,
     ) {
-        assert!(chunk > 0, "a split needs a chunk size");
+        self.split_each([(out, chunk)], scratch, |_, start, piece, s| {
+            f(start, piece, s)
+        });
+    }
+
+    /// `split` over several outputs in one job. `f` also gets which of them its
+    /// piece is from.
+    pub fn split_each<T: Send, S: Send, const N: usize>(
+        &mut self,
+        outs: [(&mut [T], usize); N],
+        scratch: &mut [S],
+        f: impl Fn(usize, usize, &mut [T], &mut S) + Sync,
+    ) {
         assert!(scratch.len() >= self.width(), "one scratch per thread");
-        if self.workers.is_empty() || out.len() <= chunk {
-            for (i, piece) in out.chunks_mut(chunk).enumerate() {
-                f(i * chunk, piece, &mut scratch[0]);
-            }
-            return;
-        }
-        let (len, next) = (out.len(), AtomicUsize::new(0));
-        let pieces = len.div_ceil(chunk);
-        let (out, scratch) = (Raw(out.as_mut_ptr()), Raw(scratch.as_mut_ptr()));
-        self.run(&|t| {
+        let outs = outs.map(|(out, chunk)| {
+            assert!(chunk > 0, "a split needs a chunk size");
+            (Raw(out.as_mut_ptr()), out.len(), chunk)
+        });
+        let pieces: usize = outs
+            .iter()
+            .map(|(_, len, chunk)| len.div_ceil(*chunk))
+            .sum();
+        let (next, scratch) = (AtomicUsize::new(0), Raw(scratch.as_mut_ptr()));
+        let job = |t: usize| {
             // SAFETY: `t` is this thread's alone for the whole of `run`.
             let mine = unsafe { &mut *scratch.at(t) };
             loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
+                let mut i = next.fetch_add(1, Ordering::Relaxed);
                 if i >= pieces {
                     break;
                 }
+                let mut which = 0;
+                while i >= outs[which].1.div_ceil(outs[which].2) {
+                    i -= outs[which].1.div_ceil(outs[which].2);
+                    which += 1;
+                }
+                let (out, len, chunk) = &outs[which];
                 let start = i * chunk;
-                // SAFETY: `fetch_add` hands every `i` out once, so the
-                // pieces do not overlap, and `out` stays borrowed until `run`
-                // returns.
+                // SAFETY: `fetch_add` hands every piece out once, so no two
+                // overlap, and `outs` stays borrowed until `run` returns.
                 let piece = unsafe {
-                    std::slice::from_raw_parts_mut(out.at(start), chunk.min(len - start))
+                    std::slice::from_raw_parts_mut(out.at(start), *chunk.min(&(len - start)))
                 };
-                f(start, piece, mine);
+                f(which, start, piece, mine);
             }
-        });
+        };
+        // One piece is not worth waking anybody for.
+        if pieces <= 1 {
+            job(0);
+        } else {
+            self.run(&job);
+        }
     }
 }
 
@@ -280,7 +291,7 @@ mod tests {
             if job % 1000 == 0 {
                 thread::sleep(std::time::Duration::from_millis(20));
             }
-            team.split_with(&mut out, 7, &mut calls, |start, piece, calls| {
+            team.split(&mut out, 7, &mut calls, |start, piece, calls| {
                 *calls += 1;
                 for (i, v) in piece.iter_mut().enumerate() {
                     *v += (start + i) as u32;

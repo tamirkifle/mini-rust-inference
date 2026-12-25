@@ -1,7 +1,7 @@
 //! W8A8 GEMM against Q8_0 weights read straight out of the mapping.
 
-use super::exec::{split_product, Exec};
 use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
+use crate::threads::Team;
 
 /// 32 activations as Q8_0 stores them, with the scale already an `f32`.
 #[derive(Clone, Copy, Default)]
@@ -10,31 +10,20 @@ pub(crate) struct ActBlock {
     q: [i8; Q8_ELEMS],
 }
 
-/// `c[i, j] = <a[i, ..], w[j, ..]>` for `w` the raw Q8_0 bytes of an `[n, k]`
-/// weight: `n` rows of `k / 32` blocks, each `{ f16 d; i8 qs[32] }`. NT and not
-/// NN, because GGUF sets `ne[0]` to the input width. An output channel is
-/// therefore already contiguous, and the transpose an NN kernel would need at
-/// load is the allocation this path exists to avoid.
-pub fn matmul_q8(ex: &mut Exec, a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usize) {
-    assert_eq!(a.len(), m * k, "a is not {m}x{k}");
-    assert_eq!(c.len(), m * n, "c is not {m}x{n}");
+pub(super) fn check(w: &[u8], k: usize, n: usize) {
     assert_eq!(k % Q8_ELEMS, 0, "k={k} is not whole Q8_0 blocks");
-    let nb = k / Q8_ELEMS;
-    assert_eq!(w.len(), n * nb * Q8_BYTES, "w is not {n}x{k} of Q8_0");
-    if nb == 0 {
-        c.fill(0.0);
-        return;
-    }
+    let bytes = n * k / Q8_ELEMS * Q8_BYTES;
+    assert_eq!(w.len(), bytes, "w is not {n}x{k} of Q8_0");
+}
 
-    let Exec { team, act, .. } = ex;
-    act.resize(m * nb, ActBlock::default());
+/// Every `k`-wide row of `a` into `act`, `k / 32` blocks each.
+pub(super) fn quantize(team: &mut Team, a: &[f32], k: usize, act: &mut Vec<ActBlock>) {
+    act.resize(a.len() / Q8_ELEMS, ActBlock::default());
     // One row per piece, which leaves the single row of a decode step on this
     // thread. That is 24 blocks or 176, a few microseconds.
-    team.split(act, nb, |at, out| {
+    let none = &mut vec![(); team.width()];
+    team.split(act, (k / Q8_ELEMS).max(1), none, |at, out, _| {
         quantize_row(&a[at * Q8_ELEMS..][..k], out)
-    });
-    split_product(team, c, [m, k, n], |row, first, out| {
-        channels(w, &act[row * nb..], nb, first, out, n)
     });
 }
 
@@ -54,15 +43,22 @@ fn quantize_row(a: &[f32], act: &mut [ActBlock]) {
     }
 }
 
-/// Channels `first ..` of one quantized row, or all `n` of several: `out` is a
-/// piece `split_product` cut and `act` starts at its first row. The weight row
-/// is the outer loop, so several rows read it from memory once.
-fn channels(w: &[u8], act: &[ActBlock], nb: usize, first: usize, out: &mut [f32], n: usize) {
-    let row_bytes = nb * Q8_BYTES;
+/// One piece of a product, as `split_products` cuts them. The weight row is the
+/// outer loop, so a piece of several rows reads it from memory once.
+pub(super) fn channels(
+    w: &[u8],
+    act: &[ActBlock],
+    k: usize,
+    row: usize,
+    first: usize,
+    out: &mut [f32],
+    n: usize,
+) {
+    let nb = k / Q8_ELEMS;
     for j in 0..n.min(out.len()) {
-        let row = &w[(first + j) * row_bytes..][..row_bytes];
-        for (dst, act) in out[j..].iter_mut().step_by(n).zip(act.chunks_exact(nb)) {
-            *dst = dot(row, act);
+        let wrow = &w[(first + j) * nb * Q8_BYTES..][..nb * Q8_BYTES];
+        for (i, dst) in out[j..].iter_mut().step_by(n).enumerate() {
+            *dst = dot(wrow, &act[(row + i) * nb..][..nb]);
         }
     }
 }
@@ -95,6 +91,7 @@ fn dot32(w: &[u8], a: &[i8; Q8_ELEMS]) -> i32 {
 mod tests {
     use super::*;
     use crate::gguf::{dequantize_into, DType};
+    use crate::ops::{matmul, Exec, Weight};
     use crate::testutil::noise;
 
     /// Q8_0 bytes with no encoder behind them: the quants are pseudorandom and
@@ -145,7 +142,7 @@ mod tests {
 
     fn run(a: &[f32], w: &[u8], m: usize, k: usize, n: usize) -> Vec<f32> {
         let mut c = vec![f32::NAN; m * n];
-        matmul_q8(&mut Exec::new(4, 0), a, w, &mut c, m, k, n);
+        matmul(&mut Exec::new(4, 0), a, m, k, [(Weight::Q8(w), &mut c)]);
         c
     }
 
@@ -192,7 +189,7 @@ mod tests {
             let mut act = vec![ActBlock::default(); k / 32];
             for (row, out) in a.chunks_exact(k).zip(ser.chunks_exact_mut(n)) {
                 quantize_row(row, &mut act);
-                channels(&w, &act, k / 32, 0, out, n);
+                channels(&w, &act, k, 0, 0, out, n);
             }
             assert_eq!(par, ser, "{m}x{k}x{n}");
         }
@@ -231,7 +228,7 @@ mod tests {
         let mut act = vec![ActBlock::default(); k / 32];
         quantize_row(&aq, &mut act);
         let mut c = vec![0.0f32; n];
-        channels(&w, &act, k / 32, 0, &mut c, n);
+        channels(&w, &act, k, 0, 0, &mut c, n);
         let row = rel_l2(&c, &want);
 
         // Observed 1.3e-2 against 4.4e-2. One outlier in 1024 wrecks 31

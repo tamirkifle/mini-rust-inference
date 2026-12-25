@@ -8,17 +8,17 @@
 use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
-use inferrs::ops::{matmul_nt, matmul_q8, split_product, Exec};
+use inferrs::ops::{matmul, split_products, Exec, Weight};
 
 /// The baseline: one accumulator, so each dot product is a single chain of
 /// dependent `fadd`s. Output rows are spread over the team exactly as
-/// `matmul_nt` spreads them, so at the same width the two rungs differ only in
+/// `matmul` spreads them, so at the same width the two rungs differ only in
 /// the dot product, and for one kernel the two teams differ only in the width.
 /// Two cache-blocked rungs used to sit here and both lost to the plain loop
 /// they were blocking, so neither survived into the engine.
-fn naive(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], k: usize, n: usize) {
+fn naive(ex: &mut Exec, a: &[f32], w: &[f32], c: &mut [f32], k: usize) {
     let m = a.len() / k;
-    split_product(&mut ex.team, c, [m, k, n], |row, first, out| {
+    split_products(&mut ex.team, m, k, [c], |_, row, first, out, n| {
         for j in 0..n.min(out.len()) {
             let wrow = &w[(first + j) * k..][..k];
             for (o, arow) in out[j..]
@@ -105,7 +105,7 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     let mut c = vec![0.0f32; m * n];
     let flops = 2.0 * (m * k * n) as f64;
     // Weight bytes per second is only the machine's stream rate when the weight
-    // is read once. At m = 1024 every rung walks the whole weight per row.
+    // is read once. At m = 1024 each thread walks it once for every few rows.
     let once = m == 1;
     let (dense, quant) = (
         once.then_some((wf.len() * 4) as f64),
@@ -119,18 +119,18 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     for t in [1, cores()] {
         let ex = &mut Exec::new(t, 0);
         report("naive", ex, reps, flops, dense, |ex| {
-            naive(ex, &a, &wf, &mut c, k, n)
+            naive(ex, &a, &wf, &mut c, k)
         });
-        report("matmul_nt", ex, reps, flops, dense, |ex| {
-            matmul_nt(ex, &a, &wf, &mut c, m, k, n)
+        report("matmul f32", ex, reps, flops, dense, |ex| {
+            matmul(ex, &a, m, k, [(Weight::F32(&wf), &mut c)])
         });
     }
     // Same FLOPs, a quarter of the weight bytes, and the only rung that decodes
     // its weight as it goes.
     for t in [1, cores()] {
         let ex = &mut Exec::new(t, 0);
-        report("matmul_q8", ex, reps, flops, quant, |ex| {
-            matmul_q8(ex, &a, &w, &mut c, m, k, n)
+        report("matmul q8", ex, reps, flops, quant, |ex| {
+            matmul(ex, &a, m, k, [(Weight::Q8(&w), &mut c)])
         });
     }
 }
@@ -141,26 +141,26 @@ fn smoke() {
     let (a, wf) = (noise(m * k, 7), noise(n * k, 31));
     let (one_thread, all) = (&mut Exec::new(1, 0), &mut Exec::new(cores(), 0));
     let mut want = vec![0.0f32; m * n];
-    naive(all, &a, &wf, &mut want, k, n);
+    naive(all, &a, &wf, &mut want, k);
     let mut got = vec![0.0f32; m * n];
-    matmul_nt(all, &a, &wf, &mut got, m, k, n);
+    matmul(all, &a, m, k, [(Weight::F32(&wf), &mut got)]);
 
     // The team splits output rows and never the sum inside one, so the width
     // must not move a single bit, for either kernel.
     let mut one = vec![0.0f32; m * n];
-    matmul_nt(one_thread, &a, &wf, &mut one, m, k, n);
+    matmul(one_thread, &a, m, k, [(Weight::F32(&wf), &mut one)]);
     assert!(one
         .iter()
         .zip(&got)
         .all(|(x, y)| x.to_bits() == y.to_bits()));
-    naive(one_thread, &a, &wf, &mut one, k, n);
+    naive(one_thread, &a, &wf, &mut one, k);
     assert!(one
         .iter()
         .zip(&want)
         .all(|(x, y)| x.to_bits() == y.to_bits()));
-    // Not bit-identical: rung 1 keeps one accumulator and matmul_nt keeps eight,
+    // Not bit-identical: rung 1 keeps one accumulator and the f32 matmul keeps eight,
     // so they sum the same products in a different order. The bound is the one
-    // src/ops/matmul.rs derives, k * f32::EPSILON of the magnitude sum, and here
+    // src/ops/matmul_f32.rs derives, k * f32::EPSILON of the magnitude sum, and here
     // every product is under 1 so k stands in for that sum.
     let slack = got
         .iter()
@@ -169,13 +169,13 @@ fn smoke() {
         / (k as f32 * f32::EPSILON * k as f32);
     assert!(
         slack < 1.0,
-        "matmul_nt is not the naive rung reordered: {slack}"
+        "matmul f32 is not the naive rung reordered: {slack}"
     );
 
     let w = q8_weights(n, k / 32, 9);
     let mut deq = vec![0.0f32; n * k];
     dequantize_into(DType::Q8_0, &w, &mut deq);
-    matmul_q8(all, &a, &w, &mut got, m, k, n);
+    matmul(all, &a, m, k, [(Weight::Q8(&w), &mut got)]);
     let (mut err, mut mag) = (0.0f64, 0.0f64);
     for (i, arow) in a.chunks_exact(k).enumerate() {
         for (j, wrow) in deq.chunks_exact(k).enumerate() {
@@ -192,7 +192,7 @@ fn smoke() {
     let rel = (err / mag).sqrt();
     assert!(
         rel < 1e-2,
-        "matmul_q8 is not the same product: rel L2 {rel}"
+        "matmul q8 is not the same product: rel L2 {rel}"
     );
     println!("rungs agree: f32 within {slack:.1e} of its rounding bound, q8_0 within {rel:.1e}");
 }
