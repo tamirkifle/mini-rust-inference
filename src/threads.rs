@@ -64,16 +64,20 @@ impl Team {
             quit: AtomicBool::new(false),
             panic: Mutex::new(None),
         });
-        let workers = (1..width.max(1))
-            .map(|t| {
-                let shared = Arc::clone(&shared);
-                thread::Builder::new()
-                    .name(format!("inferrs-{t}"))
-                    .spawn(move || work(&shared, t))
-                    .expect("cannot start a worker thread")
-            })
-            .collect();
-        Self { shared, workers }
+        // Pushed one by one, so if a spawn fails `Drop` stops the others.
+        let mut team = Self {
+            shared,
+            workers: Vec::new(),
+        };
+        for t in 1..width {
+            let shared = Arc::clone(&team.shared);
+            let worker = thread::Builder::new()
+                .name(format!("inferrs-{t}"))
+                .spawn(move || work(&shared, t))
+                .expect("cannot start a worker thread");
+            team.workers.push(worker);
+        }
+        team
     }
 
     pub fn width(&self) -> usize {
@@ -106,7 +110,8 @@ impl Team {
         let mut spins = 0u32;
         while self.shared.busy.0.load(Ordering::Acquire) != 0 {
             // More threads than cores: the one waited for may need this core.
-            spins += 1;
+            // Wrapping, because an overflow panic here would unwind past `f`.
+            spins = spins.wrapping_add(1);
             if spins % SPINS == 0 {
                 thread::yield_now();
             }
@@ -137,16 +142,18 @@ impl Team {
             return;
         }
         let (len, next) = (out.len(), AtomicUsize::new(0));
+        let pieces = len.div_ceil(chunk);
         let (out, scratch) = (Raw(out.as_mut_ptr()), Raw(scratch.as_mut_ptr()));
         self.run(&|t| {
             // SAFETY: `t` is this thread's alone for the whole of `run`.
             let mine = unsafe { &mut *scratch.at(t) };
             loop {
-                let start = next.fetch_add(1, Ordering::Relaxed) * chunk;
-                if start >= len {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                if i >= pieces {
                     break;
                 }
-                // SAFETY: `fetch_add` hands every `start` out once, so the
+                let start = i * chunk;
+                // SAFETY: `fetch_add` hands every `i` out once, so the
                 // pieces do not overlap, and `out` stays borrowed until `run`
                 // returns.
                 let piece = unsafe {
@@ -205,7 +212,14 @@ fn work(shared: &Shared, t: usize) {
         // SAFETY: see `Shared` for the read and `run` for the lifetime.
         let job = unsafe { &*(*shared.job.get()).expect("an epoch comes with a job") };
         if let Err(p) = catch_unwind(AssertUnwindSafe(|| job(t))) {
-            *shared.panic.lock().unwrap() = Some(p);
+            let mut first = shared.panic.lock().unwrap();
+            if first.is_none() {
+                *first = Some(p);
+            } else {
+                // Dropping a payload may panic too, and then `busy` never
+                // reaches 0.
+                std::mem::forget(p);
+            }
         }
         shared.busy.0.fetch_sub(1, Ordering::Release);
     }
@@ -279,6 +293,8 @@ mod tests {
             team.run(&|_| _ = hits.fetch_add(1, Ordering::Relaxed));
             assert_eq!(hits.into_inner(), 3);
         }
+        let caught = catch_unwind(AssertUnwindSafe(|| team.run(&|_| panic!("everyone"))));
+        assert!(caught.is_err());
     }
 
     #[test]
