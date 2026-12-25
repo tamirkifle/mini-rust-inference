@@ -4,19 +4,20 @@
 
 A minimal Llama inference engine written from scratch in Rust to run unmodified GGUF models directly on the CPU.
 
-The project uses just two dependencies: `memmap2` to memory-map weights and `rayon` for multithreading. No PyTorch, no GGML, and no BLAS.
+The project has one dependency, `memmap2`, to memory-map weights. No PyTorch, no GGML, and no BLAS.
 
-The rest is written from scratch: GGUF parsing, quantized matrix multiplication, a decode path capped at 16 threads (the threads are rayon's), and a SentencePiece BPE tokenizer built straight from the model metadata.
+The rest is written from scratch: GGUF parsing, quantized matrix multiplication, the thread team it runs on, and a SentencePiece BPE tokenizer built straight from the model metadata.
 
 ---
 
 ## Design Highlights
 
-* **Runs Q8_0 weights directly in memory:** Keeps weights quantized rather than unpacking to f32 at load time, using **3.4x less memory** (273 MB vs. 929 MB) and decoding **1.5x faster**.
+* **Runs Q8_0 weights directly in memory:** Keeps weights quantized rather than unpacking to f32 at load time, using **3.8x less memory** (244 MB vs. 916 MB) and decoding **2.3x to 3.0x faster**.
 * **Instant mmap loading:** Maps model files instantly (~0.01s), deferring actual page loads to OS page faults during the initial prompt prefill.
-* **Fast CPU matrix math:** On one thread, splitting each dot product across 8 accumulators took the decode matmul from **41.45 ms to 5.38 ms**, and ten threads took it to **1.58 ms**. Computing directly on Q8_0 blocks brings it down to **0.66 ms** without external BLAS or SIMD intrinsics.
+* **Fast CPU matrix math:** On one thread, splitting each dot product across 8 accumulators took the decode matmul from **41.49 ms to 5.43 ms**, and eight threads took it to **1.56 ms**. Computing directly on Q8_0 blocks, four output rows per pass in NEON, AVX2 or AVX-512 VNNI, brings it down to **0.46 ms** without external BLAS.
+* **Threads that wait by spinning:** A decode step is dozens of kernels of 20 to 400 microseconds. Handing one to eight threads costs 6 microseconds here, where rayon took 65 to 71.
 * **Self-contained pipeline:** Implements the full inference stack (BPE tokenizer, GQA, RMSNorm, RoPE, SwiGLU, and samplers) without external ML libraries.
-* **Verified against llama.cpp:** Matches `llama.cpp` token-for-token on prompt encoding (4/4) and produces exact character-for-character generation on 3/4 test prompts, on each of two models; both misses are near-ties, with the top two logits less than 0.04 apart.
+* **Verified against llama.cpp:** Matches `llama.cpp` token-for-token on prompt encoding (4/4) and produces exact character-for-character generation on 3/4 test prompts with Llama-160M and 2/4 with TinyLlama. All three misses are near-ties, with the top two logits less than 0.04 apart.
 
 ---
 
@@ -33,7 +34,7 @@ graph TD
 
     subgraph block ["Transformer block, x N layers"]
         Norm["RMSNorm, Q/K/V, RoPE"] --> Attn["Grouped-query attention"]
-        Attn <--> KV[("f32 KV cache")]
+        Attn <--> KV[("f16 KV cache")]
         Attn --> FFN["RMSNorm, SwiGLU feed-forward"]
     end
 
@@ -45,8 +46,9 @@ graph TD
 * [`src/gguf/`](src/gguf/): Handles file memory mapping, parses the GGUF header, metadata, and tensor table, and handles dequantization routines for F32, F16, and Q8_0 tensors.
 * [`src/tokenizer.rs`](src/tokenizer.rs): Builds a SentencePiece BPE tokenizer directly from GGUF metadata, eliminating the need to ship a separate vocabulary file.
 * [`src/model/`](src/model/): Binds tensor names to weights and runs the forward pass through the transformer blocks.
-* [`src/ops/`](src/ops/): Core math operations (RMSNorm, softmax, SiLU/SwiGLU, RoPE) along with two matrix multiplication kernels: standard f32, and direct Q8_0 block dot products against f32 activations without unpacking.
-* [`src/attention/`](src/attention/): Grouped-query attention over an f32 KV cache with causal masking.
+* [`src/ops/`](src/ops/): Core math operations (RMSNorm, softmax, SiLU/SwiGLU, RoPE) along with two matrix multiplications: standard f32, and direct Q8_0 block dot products without unpacking, with kernels for NEON, AVX2 and VNNI.
+* [`src/attention/`](src/attention/): Grouped-query attention over a half-precision KV cache that stores each head's rows together, with causal masking.
+* [`src/threads.rs`](src/threads.rs): The thread team. Workers spin between kernels and park when a session goes idle.
 * [`src/session.rs`](src/session.rs): Drives the autoregressive decode loop and manages KV cache state between generation steps.
 * [`src/sampling.rs`](src/sampling.rs): Token selection strategies supporting greedy decoding, temperature scaling, top-k, and top-p sampling.
 * [`src/compare.rs`](src/compare.rs): Runs llama.cpp alongside inferrs on identical prompts and shows the first place their text differs, with inferrs's own gap between its top two logits there.
@@ -60,20 +62,20 @@ All numbers measured with Q8_0 weights using greedy sampling (median of 3 runs o
 
 | Model | ctx 95 | ctx 319 | ctx 831 | Falloff | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Llama-160M-Chat-v1** (Q8_0) | 146.8 tok/s | 135.6 tok/s | 101.5 tok/s | -30.9% | 273 MB |
-| **TinyLlama-1.1B-Chat** (Q8_0) | 36.7 tok/s | 35.6 tok/s | 32.8 tok/s | -10.6% | 1,247 MB |
+| **Llama-160M-Chat-v1** (Q8_0) | 521.1 tok/s | 475.7 tok/s | 369.6 tok/s | -29.1% | 244 MB |
+| **TinyLlama-1.1B-Chat** (Q8_0) | 82.1 tok/s | 79.8 tok/s | 73.5 tok/s | -10.5% | 1,235 MB |
 
-* **Consistent prefill:** Throughput stays steady across prompt lengths from 32 to 768 tokens: ~218 tok/s on Llama-160M and ~44 tok/s on TinyLlama.
-* **The Q8_0 advantage:** Reading weights in place, instead of dequantizing to f32 at load, uses **3.4x less memory** and decodes **1.5x faster**:
+* **Prefill:** 1,882 to 2,206 tok/s on Llama-160M and 281 to 331 tok/s on TinyLlama, for prompts of 32 to 768 tokens.
+* **The Q8_0 advantage:** Reading weights in place, instead of dequantizing to f32 at load, uses **3.8x less memory** and decodes **2.3x to 3.0x faster** on Llama-160M:
 
 | Weights | Load | Decode ctx 95 | Decode ctx 831 | Peak RSS |
 | --- | ---: | ---: | ---: | ---: |
-| q8_0 | 0.01s | 146.8 tok/s | 101.5 tok/s | 273 MB |
-| f32 | 0.09s | 95.9 tok/s | 74.1 tok/s | 929 MB |
+| q8_0 | 0.01s | 521.1 tok/s | 369.6 tok/s | 244 MB |
+| f32 | 0.09s | 174.1 tok/s | 163.8 tok/s | 916 MB |
 
-For detailed hardware benchmarks, including thread scaling and why the Q8_0 kernel wins at batch size 1, see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
+For detailed hardware benchmarks, including where a token's time goes, llama.cpp on the same files, and two x86 servers, see [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md).
 
-*Measured on an M1 Pro MacBook Pro (8P + 2E cores, 16 GB RAM, macOS 15.7.1) using 10 decode threads.*
+*Measured on an M1 Pro MacBook Pro (8P + 2E cores, 16 GB RAM, macOS 15.7.1) using 8 threads, one per performance core. The machine was 83% to 87% idle before each run.*
 
 ---
 
@@ -85,11 +87,11 @@ The `compare` subcommand runs test prompts through both `inferrs` and `llama.cpp
 cargo run --release -- compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
 ```
 
-**Results on both test models:**
+**Results on the two test models:**
 
 * **Tokenization:** All 4 test prompts produce identical token IDs (4/4).
-* **Generation:** 3 of 4 continuations match character-for-character over 24 decode steps.
-* **Rounding differences:** The single divergent token on each model came down to tiny top-2 logit differences (0.0137 on 160M, 0.0362 on TinyLlama), well within normal Q8_0 quantization and floating-point reassociation margins.
+* **Generation:** 3 of 4 continuations match character-for-character over 24 decode steps on Llama-160M, and 2 of 4 on TinyLlama.
+* **Rounding differences:** Each miss starts at a token where the top two logits are almost equal: 0.0397 apart on Llama-160M, 0.0076 and 0.0018 on TinyLlama. TinyLlama matched 3 of 4 before attention went to eight accumulators and a half-precision cache. With f32 weights those two changes move the logits by 1e-6 and 5e-4 relative L2.
 
 *Note: Because `llama.cpp` does not expose raw output logits via its CLI, token matching is parsed from stdout. See [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) for details on the comparison setup.*
 
