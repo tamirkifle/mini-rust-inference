@@ -119,8 +119,9 @@ mod tests {
         assert_eq!(pages[CHUNK - 4096], 1);
     }
 
-    /// The first write to a fresh page is a minor fault, on every system. Pages
-    /// are 4 KB on x86 and 16 KB here, and a kernel may map a few at once.
+    /// The first write to a fresh page is a minor fault, on every system. How
+    /// much one fault maps differs: 16 KB here, and 2 MB on a Linux that hands
+    /// out huge pages.
     #[test]
     fn faults_count_the_pages_touched_first() {
         const PAGES: usize = 4096;
@@ -130,7 +131,8 @@ mod tests {
             fresh[i] = 1;
         }
         let got = Faults::since(before);
-        assert!(got.minor >= PAGES as u64 / 64, "{got:?} for {PAGES} pages");
+        let huge = (fresh.len() >> 21) as u64;
+        assert!(got.minor >= huge, "{got:?} for {PAGES} pages");
         assert_eq!(fresh[0], 1);
     }
 }
