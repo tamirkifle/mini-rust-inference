@@ -24,6 +24,26 @@ pub fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(sign | body)
 }
 
+/// IEEE 754 single to half, to the nearest and ties to even. Both ranges are
+/// computed and one is picked, so a loop over this turns into vector code.
+pub fn f32_to_f16(v: f32) -> u16 {
+    let mag = v.abs().to_bits();
+    // 13 bits go. Adding just under half of them, plus one if the bit that
+    // stays is odd, carries exactly when the value has to round up.
+    let normal = (mag + 0x0fff + ((mag >> 13) & 1)).wrapping_sub(112 << 23);
+    // One step of f32 at 0.5 is 2^-24, which is one step of a subnormal half,
+    // so this add rounds to the right place by itself.
+    let small = (v.abs() + 0.5).to_bits().wrapping_sub(0.5f32.to_bits());
+    let body = if mag < 113 << 23 {
+        small
+    } else if mag >= 0x477f_f000 {
+        0x7c00 | u32::from(mag > 0x7f80_0000) << 9
+    } else {
+        normal >> 13
+    };
+    (body | (v.to_bits() >> 16) & 0x8000) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -48,6 +68,38 @@ mod tests {
         (0x7c01, 0x7fc0_2000), // signalling NaN, quieted, payload kept
         (0xfe00, 0xffc0_0000),
     ];
+
+    /// (single bits, half bits), from Python's `struct.pack("<e", v)`. Most of
+    /// them sit on a tie or on the edge between two ranges.
+    const NARROWED: [(u32, u16); 18] = [
+        (0x0000_0000, 0x0000), // 0
+        (0x8000_0000, 0x8000), // -0
+        (0x3f80_0000, 0x3c00), // 1
+        (0xc120_0000, 0xc900), // -10
+        (0x3eaa_aaab, 0x3555), // 1/3
+        (0x3f80_1000, 0x3c00), // 1 and half a step: a tie, down to even
+        (0x3f80_3000, 0x3c02), // the next tie, up to even
+        (0x3f80_1001, 0x3c01), // just past the first tie
+        (0x477f_efff, 0x7bff), // just under 65520
+        (0x477f_f000, 0x7c00), // 65520, the first that rounds to inf
+        (0x47c3_5000, 0x7c00), // 100000
+        (0x3880_0000, 0x0400), // smallest normal
+        (0x387f_ffff, 0x0400), // rounds up into the normals
+        (0x387f_c000, 0x03ff), // largest subnormal
+        (0x3380_0000, 0x0001), // smallest subnormal
+        (0x3300_0000, 0x0000), // half of it: a tie, down to 0
+        (0x3300_0001, 0x0001), // just past that tie
+        (0x33c0_0000, 0x0002), // 1.5 of it: a tie, up to 2
+    ];
+
+    #[test]
+    fn narrowing_rounds_to_even_at_every_edge() {
+        for (single, want) in NARROWED {
+            let got = f32_to_f16(f32::from_bits(single));
+            assert_eq!(got, want, "0x{single:08x}: got 0x{got:04x}");
+        }
+        assert_eq!(f32_to_f16(f32::NAN), 0x7e00);
+    }
 
     #[test]
     fn matches_numpy() {

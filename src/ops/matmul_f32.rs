@@ -5,7 +5,7 @@
 /// Eight covers the ~2.6-cycle `fadd` latency measured below without asking
 /// for more vector registers than aarch64 will keep live. `cargo bench --bench
 /// kernels` times this rung against a one-accumulator dot product.
-const LANES: usize = 8;
+pub(super) const LANES: usize = 8;
 
 /// `sum(x[p] * y[p])`, accumulated in `LANES` separate chains.
 ///

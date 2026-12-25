@@ -208,6 +208,7 @@ fn add(x: &mut [f32], delta: &[f32]) {
 mod tests {
     use super::*;
     use crate::attention::Heads;
+    use crate::gguf::{f16_to_f32, f32_to_f16};
     use crate::testutil::noise;
 
     /// Two layers, two query heads over one KV head, and a tied unembedding.
@@ -318,8 +319,8 @@ mod tests {
                 for (t, row) in x.iter().enumerate() {
                     let h = norm(row, &l.attn_norm, c.rms_eps);
                     q.push(rope(&nt(&h, &l.wq), hd, t, c.rope_base));
-                    k.push(rope(&nt(&h, &l.wk), hd, t, c.rope_base));
-                    v.push(nt(&h, &l.wv));
+                    k.push(half(rope(&nt(&h, &l.wk), hd, t, c.rope_base)));
+                    v.push(half(nt(&h, &l.wv)));
                 }
                 for t in 0..x.len() {
                     let mut attn = vec![0.0; nh * hd];
@@ -358,6 +359,13 @@ mod tests {
             let last = norm(x.last().unwrap(), &self.out_norm, c.rms_eps);
             nt(&last, &self.embd)
         }
+    }
+
+    /// The cache keeps K and V in half precision. That is part of the engine's
+    /// arithmetic and not an error, so the oracle rounds them as well.
+    fn half(x: Vec<f64>) -> Vec<f64> {
+        let half = |x| f64::from(f16_to_f32(f32_to_f16(x as f32)));
+        x.into_iter().map(half).collect()
     }
 
     /// `out[j] = <x, w[j, ..]>` for `w` in GGUF's `[n_out, k_in]` order.

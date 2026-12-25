@@ -1,10 +1,11 @@
 use crate::attention::{attend, Heads};
-use crate::ops::Exec;
+use crate::ops::{narrow, Exec};
 
-/// Append-only K and V for every layer, preallocated for the whole run.
+/// Append-only K and V for every layer, in half precision, preallocated for
+/// the whole run.
 pub struct KvCache {
-    k: Vec<f32>,
-    v: Vec<f32>,
+    k: Vec<u16>,
+    v: Vec<u16>,
     heads: Heads,
     n_layers: usize,
     max_seq: usize,
@@ -12,13 +13,13 @@ pub struct KvCache {
 
 impl KvCache {
     pub fn new(n_layers: usize, max_seq: usize, heads: Heads) -> Self {
-        // layers * max_seq * n_kv_heads * head_dim floats, and again for V:
-        // TinyLlama at 2048 context is 22 * 2048 * 4 * 64 * 4 B * 2 = 92 MB,
+        // layers * max_seq * n_kv_heads * head_dim halves, and again for V:
+        // TinyLlama at 2048 context is 22 * 2048 * 4 * 64 * 2 B * 2 = 46 MB,
         // taken once so no token pays for a realloc that copies all of it.
         let floats = n_layers * max_seq * heads.kv_dim();
         Self {
-            k: vec![0.0; floats],
-            v: vec![0.0; floats],
+            k: vec![0; floats],
+            v: vec![0; floats],
             heads,
             n_layers,
             max_seq,
@@ -46,15 +47,15 @@ impl KvCache {
             let base = layer * self.max_seq * kv_dim + head * self.max_seq * hd;
             for t in 0..n {
                 let (from, to) = (t * kv_dim + head * hd, base + (pos + t) * hd);
-                self.k[to..][..hd].copy_from_slice(&k[from..][..hd]);
-                self.v[to..][..hd].copy_from_slice(&v[from..][..hd]);
+                narrow(&mut self.k[to..][..hd], &k[from..][..hd]);
+                narrow(&mut self.v[to..][..hd], &v[from..][..hd]);
             }
         }
     }
 
     /// K and V of one layer, `[n_kv_heads, max_seq, head_dim]`. Rows that are
     /// not written yet are in there too, and `attend` stops before them.
-    fn planes(&self, layer: usize) -> (&[f32], &[f32]) {
+    fn planes(&self, layer: usize) -> (&[u16], &[u16]) {
         let len = self.max_seq * self.heads.kv_dim();
         (&self.k[layer * len..][..len], &self.v[layer * len..][..len])
     }
@@ -189,6 +190,8 @@ mod tests {
 
     #[test]
     fn layers_do_not_write_over_each_other() {
+        const ONE: u16 = 0x3c00;
+        const NINE: u16 = 0x4880;
         let h = heads(4, 2);
         let kv = h.kv_dim();
         let mut cache = KvCache::new(3, 4, h);
@@ -201,8 +204,8 @@ mod tests {
         let (k, v) = cache.planes(0);
         for head in k.chunks_exact(4 * h.head_dim) {
             let (old, new) = head[..3 * h.head_dim].split_at(2 * h.head_dim);
-            assert!(old.iter().all(|&x| x == 1.0), "layer 0 row clobbered");
-            assert!(new.iter().all(|&x| x == 9.0));
+            assert!(old.iter().all(|&x| x == ONE), "layer 0 row clobbered");
+            assert!(new.iter().all(|&x| x == NINE));
         }
         assert_eq!(k, v);
     }

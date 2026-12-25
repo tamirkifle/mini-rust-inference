@@ -38,13 +38,14 @@ impl Heads {
 }
 
 /// K or V rows as the projections write them, `[n, n_kv_heads * head_dim]`, in
-/// the order `attend` reads them.
+/// the order and the precision `attend` reads them.
 #[cfg(test)]
-fn by_head(rows: &[f32], h: Heads) -> Vec<f32> {
+fn by_head(rows: &[f32], h: Heads) -> Vec<u16> {
     let mut out = Vec::with_capacity(rows.len());
     for head in 0..h.n_kv_heads {
         for row in rows.chunks_exact(h.kv_dim()) {
-            out.extend_from_slice(&row[head * h.head_dim..][..h.head_dim]);
+            let part = &row[head * h.head_dim..][..h.head_dim];
+            out.extend(part.iter().map(|&x| crate::gguf::f32_to_f16(x)));
         }
     }
     out

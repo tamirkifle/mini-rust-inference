@@ -1,5 +1,5 @@
 use crate::attention::Heads;
-use crate::ops::{dot, softmax, Exec};
+use crate::ops::{axpy_half, dot_half, softmax, Exec};
 
 /// Attention for the query rows at absolute positions `start_pos ..`, over the
 /// whole K/V context. `q` and `out` are `[n_q, n_heads * head_dim]`; `k` and
@@ -8,8 +8,8 @@ pub fn attend(
     ex: &mut Exec,
     out: &mut [f32],
     q: &[f32],
-    k: &[f32],
-    v: &[f32],
+    k: &[u16],
+    v: &[u16],
     h: Heads,
     start_pos: usize,
 ) {
@@ -42,21 +42,14 @@ pub fn attend(
         let scores = &mut scratch[..=start_pos + i / h.n_heads];
         let qh = &q[i * hd..][..hd];
         for (s, k) in scores.iter_mut().zip(k.chunks_exact(hd)) {
-            *s = dot(qh, k) * scale;
+            *s = dot_half(qh, k) * scale;
         }
         softmax(scores);
         dst.fill(0.0);
         for (&w, v) in scores.iter().zip(v.chunks_exact(hd)) {
-            axpy(dst, v, w);
+            axpy_half(dst, v, w);
         }
     });
-}
-
-#[inline]
-fn axpy(acc: &mut [f32], x: &[f32], s: f32) {
-    for (a, &v) in acc.iter_mut().zip(x) {
-        *a += s * v;
-    }
 }
 
 #[cfg(test)]
@@ -94,6 +87,13 @@ mod tests {
         out
     }
 
+    /// Noise that half precision holds exactly, so the oracle and the kernel see
+    /// the same keys and values.
+    fn halves(len: usize, seed: u32) -> Vec<f32> {
+        let half = |x| crate::gguf::f16_to_f32(crate::gguf::f32_to_f16(x));
+        noise(len, seed).into_iter().map(half).collect()
+    }
+
     fn heads(n_heads: usize, n_kv_heads: usize) -> Heads {
         Heads {
             n_heads,
@@ -105,8 +105,8 @@ mod tests {
     /// Returns the worst absolute difference from the oracle.
     fn worst(h: Heads, n_q: usize, n_kv: usize, start_pos: usize) -> f32 {
         let q = noise(n_q * h.dim(), 11);
-        let k = noise(n_kv * h.kv_dim(), 29);
-        let v = noise(n_kv * h.kv_dim(), 47);
+        let k = halves(n_kv * h.kv_dim(), 29);
+        let v = halves(n_kv * h.kv_dim(), 47);
         let mut got = vec![f32::NAN; q.len()];
         let (kh, vh) = (by_head(&k, h), by_head(&v, h));
         attend(&mut Exec::new(3, 8), &mut got, &q, &kh, &vh, h, start_pos);
@@ -139,8 +139,8 @@ mod tests {
     #[test]
     fn the_wrong_head_mapping_would_be_visible_here() {
         let h = heads(32, 4);
-        let (q, k) = (noise(h.dim(), 11), noise(5 * h.kv_dim(), 29));
-        let v = noise(5 * h.kv_dim(), 47);
+        let (q, k) = (noise(h.dim(), 11), by_head(&noise(5 * h.kv_dim(), 29), h));
+        let v = by_head(&noise(5 * h.kv_dim(), 47), h);
         let mut got = vec![0.0; h.dim()];
         attend(&mut Exec::new(3, 8), &mut got, &q, &k, &v, h, 4);
 
@@ -185,9 +185,10 @@ mod tests {
     fn attention_over_one_position_is_the_identity_on_values() {
         let h = heads(32, 4);
         let (q, k) = (noise(h.dim(), 21), noise(h.kv_dim(), 23));
-        let v = noise(h.kv_dim(), 25);
+        let v = halves(h.kv_dim(), 25);
+        let (k, vh) = (by_head(&k, h), by_head(&v, h));
         let mut got = vec![0.0; h.dim()];
-        attend(&mut Exec::new(3, 8), &mut got, &q, &k, &v, h, 0);
+        attend(&mut Exec::new(3, 8), &mut got, &q, &k, &vh, h, 0);
         for head in 0..h.n_heads {
             let hd = h.head_dim;
             let kv = head / h.group();
@@ -199,7 +200,7 @@ mod tests {
     fn a_decode_step_reproduces_the_last_row_of_the_prefill() {
         let h = heads(12, 12);
         let (q, k) = (noise(6 * h.dim(), 31), noise(6 * h.kv_dim(), 33));
-        let v = noise(6 * h.kv_dim(), 35);
+        let (k, v) = (by_head(&k, h), by_head(&noise(6 * h.kv_dim(), 35), h));
         let mut full = vec![0.0; q.len()];
         attend(&mut Exec::new(3, 8), &mut full, &q, &k, &v, h, 0);
         let mut step = vec![0.0; h.dim()];
