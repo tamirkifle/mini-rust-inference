@@ -8,6 +8,8 @@ mod rope;
 
 pub use elementwise::{rmsnorm, silu, softmax, swiglu};
 
+pub(crate) use matmul_f32::dot;
+
 pub use exec::{matmul, split_products, Exec, Weight};
 
 pub use rope::RopeTable;

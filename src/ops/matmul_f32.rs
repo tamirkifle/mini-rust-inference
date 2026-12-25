@@ -17,7 +17,7 @@ const LANES: usize = 8;
 /// three vector accumulators, 2 + 4 + 2 wide, one `fadd` apiece per iteration.
 /// Still no `fmla`: contracting `a * b + c` would change the rounding and Rust
 /// does not allow it without `f32::mul_add`.
-fn dot(x: &[f32], y: &[f32]) -> f32 {
+pub(crate) fn dot(x: &[f32], y: &[f32]) -> f32 {
     let mut acc = [0.0f32; LANES];
     let (mut xs, mut ys) = (x.chunks_exact(LANES), y.chunks_exact(LANES));
     for (xc, yc) in xs.by_ref().zip(ys.by_ref()) {

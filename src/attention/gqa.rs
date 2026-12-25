@@ -1,5 +1,5 @@
 use crate::attention::Heads;
-use crate::ops::{softmax, Exec};
+use crate::ops::{dot, softmax, Exec};
 
 /// Attention for the query rows at absolute positions `start_pos ..`, over the
 /// whole K/V context. `q` and `out` are `[n_q, n_heads * head_dim]`; `k` and
@@ -50,11 +50,6 @@ pub fn attend(
             axpy(dst, v, w);
         }
     });
-}
-
-#[inline]
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(&x, &y)| x * y).sum()
 }
 
 #[inline]
