@@ -6,7 +6,7 @@ A minimal Llama inference engine written from scratch in Rust to run unmodified 
 
 The project uses just two dependencies: `memmap2` to memory-map weights and `rayon` for multithreading. No PyTorch, no GGML, and no BLAS.
 
-The rest is written from scratch: GGUF parsing, quantized matrix multiplication, a thread pool tuned for single-token decode steps, and a SentencePiece BPE tokenizer built straight from the model metadata.
+The rest is written from scratch: GGUF parsing, quantized matrix multiplication, a decode path capped at 16 threads (the threads are rayon's), and a SentencePiece BPE tokenizer built straight from the model metadata.
 
 ---
 
@@ -14,9 +14,9 @@ The rest is written from scratch: GGUF parsing, quantized matrix multiplication,
 
 * **Runs Q8_0 weights directly in memory:** Keeps weights quantized rather than unpacking to f32 at load time, using **3.4x less memory** (273 MB vs. 929 MB) and decoding **1.5x faster**.
 * **Instant mmap loading:** Maps model files instantly (~0.01s), deferring actual page loads to OS page faults during the initial prompt prefill.
-* **Fast CPU matrix math:** Splitting the inner loop across 8 accumulators dropped decode matmul from **41.56 ms down to 1.77 ms**. Computing directly on Q8_0 blocks brings it down to **0.68 ms** without external BLAS or SIMD intrinsics.
+* **Fast CPU matrix math:** On one thread, splitting each dot product across 8 accumulators took the decode matmul from **41.45 ms to 5.38 ms**, and ten threads took it to **1.58 ms**. Computing directly on Q8_0 blocks brings it down to **0.66 ms** without external BLAS or SIMD intrinsics.
 * **Self-contained pipeline:** Implements the full inference stack (BPE tokenizer, GQA, RMSNorm, RoPE, SwiGLU, and samplers) without external ML libraries.
-* **Verified against llama.cpp:** Matches `llama.cpp` token-for-token on prompt encoding (4/4) and produces exact character-for-character generation on 3/4 test prompts, with the single divergence differing by less than 0.04 logits.
+* **Verified against llama.cpp:** Matches `llama.cpp` token-for-token on prompt encoding (4/4) and produces exact character-for-character generation on 3/4 test prompts, on each of two models; both misses are near-ties, with the top two logits less than 0.04 apart.
 
 ---
 
@@ -49,7 +49,7 @@ graph TD
 * [`src/attention/`](src/attention/): Grouped-query attention over an f32 KV cache with causal masking.
 * [`src/session.rs`](src/session.rs): Drives the autoregressive decode loop and manages KV cache state between generation steps.
 * [`src/sampling.rs`](src/sampling.rs): Token selection strategies supporting greedy decoding, temperature scaling, top-k, and top-p sampling.
-* [`src/compare.rs`](src/compare.rs): Runs llama.cpp alongside inferrs on identical prompts to inspect token-by-token logit differences and output parity.
+* [`src/compare.rs`](src/compare.rs): Runs llama.cpp alongside inferrs on identical prompts and shows the first place their text differs, with inferrs's own gap between its top two logits there.
 * [`src/bench.rs`](src/bench.rs): Hardware probing and context length sweeps for throughput benchmarking.
 
 ---
@@ -79,7 +79,7 @@ For detailed hardware benchmarks, including thread scaling and why the Q8_0 kern
 
 ## Validation Against llama.cpp
 
-The `compare` subcommand runs test prompts through both `inferrs` and `llama.cpp` (CPU mode, greedy sampling) on the same GGUF file and reports any differences in generated tokens or logits. Tested against llama.cpp build 8240 (`d088d5b74`).
+The `compare` subcommand runs test prompts through both `inferrs` and `llama.cpp` (CPU mode, greedy sampling) on the same GGUF file and reports where the prompt token IDs or the generated text differ. Tested against llama.cpp build 8240 (`d088d5b74`).
 
 ```bash
 cargo run --release -- compare llama-160m-chat-v1.q8_0.gguf --ref $(which llama-completion)
