@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use inferrs::gguf::{dequantize_into, DType};
-use inferrs::ops::{matmul_nt, matmul_q8};
+use inferrs::ops::{matmul_nt, matmul_q8, ActRow};
 use rayon::prelude::*;
 use rayon::ThreadPool;
 
@@ -130,8 +130,9 @@ fn ladder(m: usize, k: usize, n: usize, reps: usize) {
     }
     // Same FLOPs, a quarter of the weight bytes, and the only rung that decodes
     // its weight as it goes.
+    let mut act = ActRow::default();
     report("matmul_q8", &pool(cores()), reps, flops, quant, || {
-        matmul_q8(&a, &w, &mut c, m, k, n)
+        matmul_q8(&a, &w, &mut c, m, k, n, &mut act)
     });
 }
 
@@ -174,7 +175,7 @@ fn smoke() {
     let w = q8_weights(n, k / 32, 9);
     let mut deq = vec![0.0f32; n * k];
     dequantize_into(DType::Q8_0, &w, &mut deq);
-    matmul_q8(&a, &w, &mut got, m, k, n);
+    matmul_q8(&a, &w, &mut got, m, k, n, &mut ActRow::default());
     let (mut err, mut mag) = (0.0f64, 0.0f64);
     for (i, arow) in a.chunks_exact(k).enumerate() {
         for (j, wrow) in deq.chunks_exact(k).enumerate() {

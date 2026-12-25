@@ -3,7 +3,7 @@ use crate::gguf::{
     dequantize, dequantize_into, tensor_bytes, DType, Error, Metadata, Result, TensorInfo,
     TensorTable, Q8_BYTES, Q8_ELEMS,
 };
-use crate::ops::{matmul_nt, matmul_q8};
+use crate::ops::{matmul_nt, matmul_q8, ActRow};
 
 /// One projection, held the way the file holds it: `ne[0]` is the input width,
 /// so `[2048, 5632]` on disk is 5632 outputs of 2048 inputs each and every
@@ -37,9 +37,9 @@ impl<'a> Linear<'a> {
     }
 
     /// `out[m, n_out] = a[m, k_in] @ Wᵀ`.
-    pub fn forward(&self, a: &[f32], out: &mut [f32], m: usize) {
+    pub fn forward(&self, a: &[f32], out: &mut [f32], m: usize, act: &mut ActRow) {
         match &self.data {
-            Data::Q8(w) => matmul_q8(a, w, out, m, self.k_in, self.n_out),
+            Data::Q8(w) => matmul_q8(a, w, out, m, self.k_in, self.n_out, act),
             Data::F32(w) => matmul_nt(a, w, out, m, self.k_in, self.n_out),
         }
     }

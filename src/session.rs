@@ -157,18 +157,19 @@ impl<'a> Session<'a> {
         // `-n 16` is one prefill and 15 decode passes, as llama.cpp counts it.
         // `-n 0` still prefills, which is how to time prefill alone.
         let start = Instant::now();
-        let mut logits = self.model.forward(&ids, 0).to_vec();
-        let first = (steps > 0).then(|| self.sampler.pick(&logits));
+        self.model.forward(&ids, 0);
+        self.model.take_clock();
+        let mut logits = self.model.logits();
+        let first = (steps > 0).then(|| self.sampler.pick(logits));
         stats.prefill = start.elapsed();
         self.pos = ids.len();
-        self.model.take_clock();
 
         let mut out: Vec<u32> = Vec::with_capacity(steps);
         let start = Instant::now();
         if let Some(mut next) = first {
             stats.sampled = 1;
             loop {
-                on_step(next, &logits);
+                on_step(next, logits);
                 if next == self.tok.eos {
                     stats.stopped_at_eos = true;
                     break;
@@ -181,10 +182,10 @@ impl<'a> Session<'a> {
                 // The cache holds 0..pos, so the token just pushed goes in at `pos`.
                 let model = &mut self.model;
                 let pos = self.pos;
-                logits = threads::with_decode_pool(|| model.forward(&[next], pos).to_vec());
+                logits = threads::with_decode_pool(|| model.forward(&[next], pos));
                 self.pos += 1;
                 stats.decode_passes += 1;
-                next = self.sampler.pick(&logits);
+                next = self.sampler.pick(logits);
                 stats.sampled += 1;
             }
         }

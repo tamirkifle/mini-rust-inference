@@ -1,12 +1,33 @@
+use std::sync::Mutex;
+
 use rayon::prelude::*;
 
 use crate::attention::Heads;
 use crate::ops::softmax;
 
+/// One row of attention scores per thread, sized once for the longest context.
+/// A thread only ever takes its own, so no lock here is ever waited for.
+pub struct Scores(Vec<Mutex<Vec<f32>>>);
+
+impl Scores {
+    pub fn new(max_seq: usize) -> Self {
+        let row = || Mutex::new(vec![0.0; max_seq]);
+        Self((0..rayon::current_num_threads()).map(|_| row()).collect())
+    }
+}
+
 /// Attention for the query rows at absolute positions `start_pos ..`, over the
 /// whole K/V context. `q` and `out` are `[n_q, n_heads * head_dim]`; `k` and
 /// `v` are `[n_kv, n_kv_heads * head_dim]`, the cache's own layout.
-pub fn attend(out: &mut [f32], q: &[f32], k: &[f32], v: &[f32], h: Heads, start_pos: usize) {
+pub fn attend(
+    out: &mut [f32],
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    h: Heads,
+    start_pos: usize,
+    scores: &Scores,
+) {
     let (hd, kv_dim) = (h.head_dim, h.kv_dim());
     assert_eq!(out.len(), q.len(), "out and q are the same shape");
     assert_eq!(k.len(), v.len(), "k and v hold the same positions");
@@ -22,28 +43,27 @@ pub fn attend(out: &mut [f32], q: &[f32], k: &[f32], v: &[f32], h: Heads, start_
     let scale = (hd as f32).sqrt().recip();
     // One chunk per (query row, head): decode has one row, and splitting on
     // rows alone would leave every thread but one idle.
-    out.par_chunks_mut(hd).enumerate().for_each_init(
-        || vec![0.0f32; n_kv],
-        |scratch, (i, dst)| {
-            // `i` is that pair flattened head-fastest, so the head is the
-            // remainder and the query row the quotient. Swapping the two reads
-            // the wrong head's cache and still produces fluent text.
-            let head = i % h.n_heads;
-            let kv_base = (head / group) * hd;
-            // Causal masking is this slice bound and nothing else. No -inf
-            // reaches softmax, and the masked tail costs no arithmetic.
-            let scores = &mut scratch[..=start_pos + i / h.n_heads];
-            let qh = &q[i * hd..][..hd];
-            for (t, s) in scores.iter_mut().enumerate() {
-                *s = dot(qh, &k[t * kv_dim + kv_base..][..hd]) * scale;
-            }
-            softmax(scores);
-            dst.fill(0.0);
-            for (t, &w) in scores.iter().enumerate() {
-                axpy(dst, &v[t * kv_dim + kv_base..][..hd], w);
-            }
-        },
-    );
+    out.par_chunks_mut(hd).enumerate().for_each(|(i, dst)| {
+        let me = rayon::current_thread_index().expect("on a rayon thread");
+        let mut scratch = scores.0[me].lock().unwrap();
+        // `i` is that pair flattened head-fastest, so the head is the
+        // remainder and the query row the quotient. Swapping the two reads
+        // the wrong head's cache and still produces fluent text.
+        let head = i % h.n_heads;
+        let kv_base = (head / group) * hd;
+        // Causal masking is this slice bound and nothing else. No -inf
+        // reaches softmax, and the masked tail costs no arithmetic.
+        let scores = &mut scratch[..=start_pos + i / h.n_heads];
+        let qh = &q[i * hd..][..hd];
+        for (t, s) in scores.iter_mut().enumerate() {
+            *s = dot(qh, &k[t * kv_dim + kv_base..][..hd]) * scale;
+        }
+        softmax(scores);
+        dst.fill(0.0);
+        for (t, &w) in scores.iter().enumerate() {
+            axpy(dst, &v[t * kv_dim + kv_base..][..hd], w);
+        }
+    });
 }
 
 #[inline]
@@ -106,7 +126,7 @@ mod tests {
         let k = noise(n_kv * h.kv_dim(), 29);
         let v = noise(n_kv * h.kv_dim(), 47);
         let mut got = vec![f32::NAN; q.len()];
-        attend(&mut got, &q, &k, &v, h, start_pos);
+        attend(&mut got, &q, &k, &v, h, start_pos, &Scores::new(8));
         got.iter()
             .zip(oracle(&q, &k, &v, h, start_pos))
             .fold(0.0f32, |m, (&g, w)| m.max((g - w).abs()))
@@ -139,7 +159,7 @@ mod tests {
         let (q, k) = (noise(h.dim(), 11), noise(5 * h.kv_dim(), 29));
         let v = noise(5 * h.kv_dim(), 47);
         let mut got = vec![0.0; h.dim()];
-        attend(&mut got, &q, &k, &v, h, 4);
+        attend(&mut got, &q, &k, &v, h, 4, &Scores::new(8));
 
         let mut interleaved = q.clone();
         for head in 0..h.n_heads {
@@ -148,7 +168,7 @@ mod tests {
             interleaved[head * hd..][..hd].copy_from_slice(&q[src * hd..][..hd]);
         }
         let mut other = vec![0.0; h.dim()];
-        attend(&mut other, &interleaved, &k, &v, h, 4);
+        attend(&mut other, &interleaved, &k, &v, h, 4, &Scores::new(8));
         assert_ne!(
             got, other,
             "permuting query heads across groups changed nothing"
@@ -161,7 +181,7 @@ mod tests {
         let (q, mut k) = (noise(3 * h.dim(), 3), noise(6 * h.kv_dim(), 5));
         let mut v = noise(6 * h.kv_dim(), 9);
         let mut base = vec![0.0; q.len()];
-        attend(&mut base, &q, &k, &v, h, 0);
+        attend(&mut base, &q, &k, &v, h, 0, &Scores::new(8));
 
         // Rows 3..6 sit strictly after every query position, so rewriting them
         // must not move a single output bit.
@@ -172,7 +192,7 @@ mod tests {
             }
         }
         let mut after = vec![0.0; q.len()];
-        attend(&mut after, &q, &k, &v, h, 0);
+        attend(&mut after, &q, &k, &v, h, 0, &Scores::new(8));
         assert_eq!(base, after);
     }
 
@@ -182,7 +202,7 @@ mod tests {
         let (q, k) = (noise(h.dim(), 21), noise(h.kv_dim(), 23));
         let v = noise(h.kv_dim(), 25);
         let mut got = vec![0.0; h.dim()];
-        attend(&mut got, &q, &k, &v, h, 0);
+        attend(&mut got, &q, &k, &v, h, 0, &Scores::new(8));
         for head in 0..h.n_heads {
             let hd = h.head_dim;
             let kv = head / h.group();
@@ -196,9 +216,9 @@ mod tests {
         let (q, k) = (noise(6 * h.dim(), 31), noise(6 * h.kv_dim(), 33));
         let v = noise(6 * h.kv_dim(), 35);
         let mut full = vec![0.0; q.len()];
-        attend(&mut full, &q, &k, &v, h, 0);
+        attend(&mut full, &q, &k, &v, h, 0, &Scores::new(8));
         let mut step = vec![0.0; h.dim()];
-        attend(&mut step, &q[5 * h.dim()..], &k, &v, h, 5);
+        attend(&mut step, &q[5 * h.dim()..], &k, &v, h, 5, &Scores::new(8));
         assert_eq!(&full[5 * h.dim()..], &step[..]);
     }
 }

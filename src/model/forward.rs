@@ -1,10 +1,11 @@
 use crate::attention::KvCache;
 use crate::gguf::{Metadata, Result, TensorTable};
 use crate::model::{Config, Layer, Op, OpClock, Weights};
-use crate::ops::{rmsnorm, swiglu, RopeTable};
+use crate::ops::{rmsnorm, swiglu, ActRow, RopeTable};
 
 /// Scratch for one `forward`, sized by the token count and kept across calls
-/// so decode allocates nothing. One token of TinyLlama is 116 KB of it.
+/// so decode allocates nothing. One token of TinyLlama is 88 KB of it, and the
+/// logits another 128.
 #[derive(Default)]
 struct Buffers {
     x: Vec<f32>,
@@ -17,6 +18,7 @@ struct Buffers {
     up: Vec<f32>,
     delta: Vec<f32>,
     logits: Vec<f32>,
+    act: ActRow,
 }
 
 impl Buffers {
@@ -82,6 +84,11 @@ impl<'a> Model<'a> {
         self.cache.max_seq()
     }
 
+    /// What the last `forward` returned.
+    pub fn logits(&self) -> &[f32] {
+        &self.buf.logits
+    }
+
     /// Time per op since the last call, and start over from zero.
     pub fn take_clock(&mut self) -> OpClock {
         std::mem::take(&mut self.clock)
@@ -124,7 +131,7 @@ impl<'a> Model<'a> {
         clock.lap(Op::Rest);
         weights
             .lm_head()
-            .forward(&buf.norm[..c.embed], &mut buf.logits, 1);
+            .forward(&buf.norm[..c.embed], &mut buf.logits, 1, &mut buf.act);
         clock.lap(Op::LmHead);
         &buf.logits
     }
@@ -146,9 +153,9 @@ fn block(
     let n = b.x.len() / c.embed;
     norm_rows(&mut b.norm, &b.x, &w.attn_norm, c.rms_eps);
     clock.lap(Op::Rest);
-    w.wq.forward(&b.norm, &mut b.q, n);
-    w.wk.forward(&b.norm, &mut b.k, n);
-    w.wv.forward(&b.norm, &mut b.v, n);
+    w.wq.forward(&b.norm, &mut b.q, n, &mut b.act);
+    w.wk.forward(&b.norm, &mut b.k, n, &mut b.act);
+    w.wv.forward(&b.norm, &mut b.v, n, &mut b.act);
     clock.lap(Op::Qkv);
     // Q and K rotate; V does not. Row t of this call is absolute position
     // pos + t, which is the whole of what separates prefill from decode.
@@ -161,18 +168,18 @@ fn block(
     clock.lap(Op::Rest);
     cache.attend(layer, pos, &mut b.attn, &b.q, &b.k, &b.v);
     clock.lap(Op::Attention);
-    w.wo.forward(&b.attn, &mut b.delta, n);
+    w.wo.forward(&b.attn, &mut b.delta, n, &mut b.act);
     clock.lap(Op::AttnOut);
     add(&mut b.x, &b.delta);
 
     norm_rows(&mut b.norm, &b.x, &w.ffn_norm, c.rms_eps);
     clock.lap(Op::Rest);
-    w.gate.forward(&b.norm, &mut b.gate, n);
-    w.up.forward(&b.norm, &mut b.up, n);
+    w.gate.forward(&b.norm, &mut b.gate, n, &mut b.act);
+    w.up.forward(&b.norm, &mut b.up, n, &mut b.act);
     clock.lap(Op::GateUp);
     swiglu(&mut b.gate, &b.up);
     clock.lap(Op::Rest);
-    w.down.forward(&b.gate, &mut b.delta, n);
+    w.down.forward(&b.gate, &mut b.delta, n, &mut b.act);
     clock.lap(Op::Down);
     add(&mut b.x, &b.delta);
 }

@@ -10,12 +10,29 @@ use crate::gguf::{f16_to_f32, Q8_BYTES, Q8_ELEMS};
 /// TinyLlama. Neither figure was re-measured for this crate.
 const PAR_MIN_WORK: usize = 1 << 20;
 
+/// Buffers `matmul_q8` quantizes its activation row into. The caller keeps one
+/// across calls: every projection of every token needs it, and only the first
+/// call at a new width has to touch the heap.
+#[derive(Default)]
+pub struct ActRow {
+    q: Vec<i8>,
+    d: Vec<f32>,
+}
+
 /// `c[i, j] = <a[i, ..], w[j, ..]>` for `w` the raw Q8_0 bytes of an `[n, k]`
 /// weight: `n` rows of `k / 32` blocks, each `{ f16 d; i8 qs[32] }`. NT and not
 /// NN, because GGUF sets `ne[0]` to the input width. An output channel is
 /// therefore already contiguous, and the transpose an NN kernel would need at
 /// load is the allocation this path exists to avoid.
-pub fn matmul_q8(a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usize) {
+pub fn matmul_q8(
+    a: &[f32],
+    w: &[u8],
+    c: &mut [f32],
+    m: usize,
+    k: usize,
+    n: usize,
+    act: &mut ActRow,
+) {
     assert_eq!(a.len(), m * k, "a is not {m}x{k}");
     assert_eq!(c.len(), m * n, "c is not {m}x{n}");
     assert_eq!(k % Q8_ELEMS, 0, "k={k} is not whole Q8_0 blocks");
@@ -26,18 +43,19 @@ pub fn matmul_q8(a: &[f32], w: &[u8], c: &mut [f32], m: usize, k: usize, n: usiz
         return;
     }
 
-    let mut aq = vec![0i8; k];
-    let mut ad = vec![0.0f32; nb];
+    act.q.resize(k, 0);
+    act.d.resize(nb, 0.0);
     for (row, out) in a.chunks_exact(k).zip(c.chunks_exact_mut(n)) {
-        quantize_row(row, &mut aq, &mut ad);
+        quantize_row(row, &mut act.q, &mut act.d);
+        let (aq, ad) = (&act.q, &act.d);
         if m * k * n < PAR_MIN_WORK {
-            channels(w, &aq, &ad, out, 0);
+            channels(w, aq, ad, out, 0);
             continue;
         }
         let span = n.div_ceil(rayon::current_num_threads());
         out.par_chunks_mut(span)
             .enumerate()
-            .for_each(|(t, part)| channels(w, &aq, &ad, part, t * span));
+            .for_each(|(t, part)| channels(w, aq, ad, part, t * span));
     }
 }
 
@@ -143,7 +161,7 @@ mod tests {
 
     fn run(a: &[f32], w: &[u8], m: usize, k: usize, n: usize) -> Vec<f32> {
         let mut c = vec![f32::NAN; m * n];
-        matmul_q8(a, w, &mut c, m, k, n);
+        matmul_q8(a, w, &mut c, m, k, n, &mut ActRow::default());
         c
     }
 

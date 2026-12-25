@@ -9,7 +9,7 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-use inferrs::ops::matmul_q8;
+use inferrs::ops::{matmul_q8, ActRow};
 use rayon::prelude::*;
 
 /// Per array. STREAM asks for four times the last cache; this laptop's system
@@ -74,9 +74,10 @@ fn in_cache(reps: usize) -> f64 {
     let a: Vec<f32> = (0..k).map(|i| (i % 17) as f32 - 8.0).collect();
     let w = vec![1u8; n * k / 32 * 34];
     let mut c = vec![0.0f32; n];
+    let mut act = ActRow::default();
     let secs = best(|| {
         for _ in 0..reps {
-            matmul_q8(black_box(&a), black_box(&w), &mut c, 1, k, n);
+            matmul_q8(black_box(&a), black_box(&w), &mut c, 1, k, n, &mut act);
         }
     });
     black_box(&c);

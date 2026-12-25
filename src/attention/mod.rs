@@ -4,7 +4,7 @@ mod cache;
 mod gqa;
 
 pub use cache::KvCache;
-pub use gqa::attend;
+pub use gqa::{attend, Scores};
 
 /// Head geometry, read once at load time and copied into every call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
